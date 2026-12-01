@@ -1,0 +1,235 @@
+/* End-to-end acceptance tests (Playwright, Chromium) — synthetic data only.
+ *   node tests/e2e.js            (after: python3 tools/build.py)
+ * Opens the app over file:// exactly like a user double-clicking the HTML file.
+ */
+const { chromium } = require('playwright');
+const fs = require('fs'), path = require('path'), os = require('os'), crypto = require('crypto'), { execSync } = require('child_process');
+const ROOT = path.join(__dirname, '..');
+const OUT = process.env.E2E_OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'rw-e2e-'));
+const APP = path.join(OUT, 'report_writing.html');
+const URL = 'file://' + APP;
+const sha = s => crypto.createHash('sha256').update(s).digest('hex');
+let pass = 0, fail = 0; const errors = [];
+const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else { fail++; console.log('  ✗', n, info === undefined ? '' : JSON.stringify(info).slice(0, 300)); } };
+
+(async () => {
+  // 1) the ORIGINAL (v1) app file from the baseline commit, to create a v1 database
+  fs.writeFileSync(APP, execSync('git show 9774bb8:report_writing.html', { cwd: ROOT, maxBuffer: 50e6 }));
+  const browser = await chromium.launch();
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  const page = await ctx.newPage();
+  page.on('pageerror', e => errors.push('pageerror: ' + e.message));
+  page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+  page.on('dialog', d => d.accept());
+  await page.addInitScript(() => { window.print = () => { window.__printed = (window.__printed || 0) + 1; }; });
+  await page.goto(URL);
+  await page.waitForSelector('#f');
+  const legacy = [
+    { PID: 2511005, DT: '2025-11-03', PName: 'مريض قديم اول', PAGE: '40', PSEX: '', PHONE: '07700000001', Dname: 'د. تجربة', TestType: 'MRI', Contrast: 'Native', PRICE: 75, Testeer: 'هيثم', RTXT: '<div>Hepatic parenchyma is homogenus.</div><div>No ascities.</div>', PRINTDATE: '', PRINTTIME: '', NUSER: 'admin', State: 'Completed', Notess: '' },
+    { PID: 2511006, DT: '2025-11-04', PName: 'مريض قديم ثاني', PAGE: '50', PSEX: '', PHONE: '07700000002', Dname: 'د. تجربة', TestType: 'CT', Contrast: 'Contrast', PRICE: 125, Testeer: 'صفاء', RTXT: '', PRINTDATE: '', PRINTTIME: '', NUSER: 'admin', State: 'Pending', Notess: '' },
+    { PID: 2511007, DT: '2025-11-05', PName: 'مريض قديم ثالث', PAGE: '60', PSEX: '', PHONE: '07700000003', Dname: 'د. اخر', TestType: 'MRI', Contrast: 'Contrast', PRICE: 125, Testeer: 'كرار', RTXT: '<div>Normal study of the brain with no abnormal signal.</div>', PRINTDATE: '', PRINTTIME: '', NUSER: 'admin', State: 'Completed', Notess: '' },
+  ];
+  await page.evaluate(async ({ legacy, hash }) => {
+    await DB.bulkPut('users', [{ UserName: 'admin', PassHash: hash, Role: 'Admin' }, { UserName: 'member', PassHash: hash.replace(/./, '0'), Role: 'Member' }]);
+    await DB.bulkPut('patients', legacy);
+    await DB.put('settings', { key: 'templates', value: [{ name: 'MY TEMPLATE', html: '<div>Template text.</div>' }] });
+  }, { legacy, hash: sha('rw::admin::1234') });
+  const v1 = await page.evaluate(() => new Promise(r => { const q = indexedDB.open('report-writer'); q.onsuccess = () => { r(q.result.version); q.result.close(); }; }));
+  check('v1 database created with the original app', v1 === 1, v1);
+  await page.close();
+
+  // 2) replace the file with the upgraded build and open it
+  fs.copyFileSync(path.join(ROOT, 'report_writing.html'), APP);
+  const p = await ctx.newPage();
+  p.on('pageerror', e => errors.push('pageerror: ' + e.message));
+  p.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+  await p.addInitScript(() => { window.print = () => { window.__printed = (window.__printed || 0) + 1; }; });
+  await p.goto(URL);
+  await p.waitForSelector('select[name=u]');
+  const login = async (u, pw) => { await p.selectOption('select[name=u]', u); await p.fill('input[name=p]', pw); await p.click('#f button.btn'); await p.waitForSelector('.hero-card'); };
+  await login('admin', '1234');
+
+  console.log('Test A — existing data');
+  const st = await p.evaluate(async () => ({
+    ver: await new Promise(r => { const q = indexedDB.open('report-writer'); q.onsuccess = () => { r(q.result.version); q.result.close(); }; }),
+    pts: await DB.all('patients'), users: (await DB.all('users')).length, tpl: (await DB.get('settings', 'templates')).value,
+    mig: (await DB.get('settings', 'migrationLog')).value, backups: (await DB.all('backups')).length,
+  }));
+  check('IndexedDB upgraded to v2', st.ver === 2, st.ver);
+  check('all 3 legacy patients present', st.pts.length === 3);
+  check('legacy PIDs unchanged + monthly number from PID', st.pts.map(x => `${x.PID}:${x.MonthlyNumber}:${x.PeriodKey}`).sort().join() === '2511005:5:2025-11,2511006:6:2025-11,2511007:7:2025-11', st.pts.map(x => [x.PID, x.MonthlyNumber, x.PeriodKey]));
+  check('users and password still work (logged in)', st.users === 2);
+  check('templates preserved', st.tpl.length === 1 && st.tpl[0].name === 'MY TEMPLATE');
+  check('migration verified + recovery backup created', st.mig[0].ok && st.backups >= 1, st.mig);
+  await p.goto(URL + '#write/2511007'); await p.waitForSelector('#ed');
+  check('existing report opens with its content', (await p.textContent('#ed')).includes('Normal study of the brain'));
+
+  console.log('Test B — smart dictionary');
+  await p.goto(URL + '#write/2511005'); await p.waitForSelector('#ed');
+  await p.waitForFunction(() => document.querySelector('#spell-state') && /مصطلح طبي/.test(document.querySelector('#spell-state').textContent), null, { timeout: 20000 });
+  await p.waitForTimeout(600);
+  const items = await p.$$eval('.qa-item', els => els.map(e => e.textContent.replace(/\s+/g, ' ')));
+  check('"homogenus" highlighted as error with suggestion', items.some(t => t.includes('homogenus') && t.includes('homogeneous')), items.slice(0, 5));
+  check('"ascities" flagged -> ascites', items.some(t => t.includes('ascities') && t.includes('ascites')));
+  const hl = await p.evaluate(() => CSS.highlights && CSS.highlights.get('rw-err') ? CSS.highlights.get('rw-err').size : -1);
+  check('inline red underline via CSS Highlight API', hl >= 2, hl);
+  // right-click the word -> correction menu -> accept
+  const box = await p.evaluate(() => { const r = [...CSS.highlights.get('rw-err')].find(x => x.toString() === 'homogenus'); const b = r.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; });
+  await p.mouse.click(box.x, box.y, { button: 'right' });
+  await p.waitForSelector('#sp-menu:not(.hidden)');
+  await p.screenshot({ path: path.join(OUT, 'B-menu.png') });
+  await p.click('#sp-menu button[data-m="sug"][data-j="0"]');
+  await p.waitForTimeout(300);
+  check('accepted correction applied in editor', (await p.textContent('#ed')).includes('homogeneous'));
+  await p.keyboard.press('Control+s'); await p.waitForTimeout(700);
+  await p.reload(); await p.waitForSelector('#ed');
+  check('correction persists after save + reopen', (await p.textContent('#ed')).includes('Hepatic parenchyma is homogeneous.'));
+  const corr = await p.evaluate(async () => (await DB.all('dictionaryCorrections')).find(c => c.IncorrectWord === 'homogenus'));
+  check('accepted correction learned in dictionaryCorrections', corr && corr.Occurrences >= 1);
+  // new medical term: type it, add to dictionary, not flagged again
+  await p.click('#ed'); await p.keyboard.press('Control+End'); await p.keyboard.type(' Findings suggest trichilemmal cyst.');
+  await p.check('#show-unv'); await p.waitForTimeout(800);
+  let unv = await p.$$eval('.qa-item', els => els.filter(e => e.textContent.includes('trichilemmal')).length);
+  check('unknown rare term shown softly (not as error)', unv === 1 && !(await p.$$eval('.qa-item.error', els => els.some(e => e.textContent.includes('trichilemmal')))));
+  await p.click('.qa-item:has-text("trichilemmal") button[data-act="add"]'); await p.waitForTimeout(800);
+  unv = await p.$$eval('.qa-item', els => els.filter(e => e.textContent.includes('trichilemmal')).length);
+  check('after "add to dictionary" the term is no longer flagged', unv === 0);
+  await p.click('#find-btn'); await p.fill('#f-q', 'cyst'); await p.waitForTimeout(200);
+  check('find shows result count', /1/.test(await p.textContent('#f-cnt')));
+  await p.fill('#f-r', 'lesion'); await p.click('#f-all'); await p.waitForTimeout(200);
+  check('replace all works', (await p.textContent('#ed')).includes('trichilemmal lesion'));
+  const counts = await p.textContent('#counts');
+  check('word / char / paragraph counts shown', /كلمة/.test(counts) && /حرف/.test(counts) && /فقرة/.test(counts), counts);
+  await p.click('#side-tabs button[data-t="preview"]'); await p.waitForTimeout(500);
+  check('live A4 preview renders report', (await p.textContent('#pv')).includes('trichilemmal lesion'));
+  await p.screenshot({ path: path.join(OUT, 'B-editor-desktop.png') });
+  await p.click('#ed'); await p.keyboard.press('Control+s'); await p.waitForTimeout(500);
+
+  console.log('Test C — monthly sequence');
+  const register = async (name, dt, type = 'MRI', contrast = 'Native') => {
+    await p.goto(URL + '#new'); await p.waitForSelector('#f input[name=PName]');
+    await p.fill('input[name=DT]', dt); await p.dispatchEvent('input[name=DT]', 'change'); await p.waitForTimeout(150);
+    await p.fill('input[name=PName]', name); await p.fill('input[name=PHONE]', '0770' + String(Math.floor(Math.random() * 1e7)).padStart(7, '0'));
+    await p.click(`.seg-group[data-seg="TestType"] .seg-btn[data-val="${type}"]`); await p.click(`.seg-group[data-seg="Contrast"] .seg-btn[data-val="${contrast}"]`);
+    await p.click('button[data-do="save"]'); await p.waitForTimeout(500);
+    return p.textContent('#toast');
+  };
+  await register('مريض أ', '2026-12-01', 'MRI', 'Native');
+  await register('مريض ب', '2026-12-02', 'MRI', 'Contrast');
+  await register('مريض ج', '2026-12-02', 'CT', 'Native');
+  let dec = await p.evaluate(async () => (await DB.all('patients')).filter(x => x.PeriodKey === '2026-12').map(x => x.MonthlyNumber + ':' + x.PID).sort());
+  check('December numbering 1,2,3 with PIDs 2612001..3', dec.join() === '1:2612001,2:2612002,3:2612003', dec);
+  const conc = await p.evaluate(async () => {
+    const one = n => DB.allocatePatient('2026-10', k => ({ PID: 2610000 + k, MonthlyNumber: k, PeriodKey: '2026-10', DT: '2026-10-01', PName: 'c' + n }));
+    const r = await Promise.all(Array.from({ length: 25 }, (_, i) => one(i)));
+    return new Set(r.map(x => x.MonthlyNumber)).size;
+  });
+  check('25 simultaneous IndexedDB allocations -> 25 unique numbers', conc === 25, conc);
+  await p.evaluate(async () => { for (const x of (await DB.all('patients')).filter(x => x.PeriodKey === '2026-10')) await DB.del('patients', x.PID); await DB.del('sequenceCounters', '2026-10'); });
+
+  console.log('Test D — financial archive');
+  await p.goto(URL + '#accounting/month:2026-12'); await p.waitForSelector('.period-banner');
+  const accTxt = await p.textContent('#view');
+  check('monthly billed total = 260 (75+125+60)', accTxt.includes('260'), null);
+  check('revenue labelled as billed, not collected', accTxt.includes('مبالغ مفوترة') || accTxt.includes('المفوتر'));
+  await p.goto(URL + '#closing/close-2026-12'); await p.waitForSelector('#cw-go');
+  check('closing confirmation shows summary + checks', (await p.textContent('#view')).includes('فحوصات ما قبل الاغلاق'));
+  await p.screenshot({ path: path.join(OUT, 'D-close-wizard.png'), fullPage: true });
+  await p.check('#cw-ok'); await p.fill('#cw-key', '2026-12');
+  const dl = p.waitForEvent('download', { timeout: 15000 }).catch(() => null);
+  await p.click('#cw-go');
+  await p.waitForSelector('.alert.ok, .alert.err', { timeout: 15000 });
+  await p.waitForURL(/#archive\/2026-12/, { timeout: 15000 });
+  await p.waitForSelector('.period-banner');
+  check('automatic backup file downloaded on closing', !!(await dl));
+  const arch = await p.evaluate(async () => (await DB.all('monthlyArchives')).find(a => a.PeriodKey === '2026-12'));
+  check('archived totals match records (3 exams, 260)', arch.TotalExaminations === 3 && arch.TotalRevenue === 260 && arch.TotalMRI === 200 && arch.TotalCT === 60, [arch.TotalExaminations, arch.TotalRevenue]);
+  check('archive page shows hash verified', (await p.textContent('#view')).includes('اللقطة سليمة'));
+  check('patients still present after closing', (await p.evaluate(async () => (await DB.all('patients')).length)) === 6);
+  await p.screenshot({ path: path.join(OUT, 'D-archive.png'), fullPage: true });
+  const jan = await register('مريض يناير', '2027-01-03');
+  const j = await p.evaluate(async () => (await DB.all('patients')).find(x => x.PeriodKey === '2027-01'));
+  check('January restarts at 1', j && j.MonthlyNumber === 1, jan);
+  check('December numbering unchanged', (await p.evaluate(async () => (await DB.all('patients')).filter(x => x.PeriodKey === '2026-12').map(x => x.MonthlyNumber).sort().join())) === '1,2,3');
+  await p.goto(URL + '#accounting/month:2027-01'); await p.waitForSelector('.period-banner');
+  check('new month totals start from its own records only', (await p.$$eval('.stat-val', els => els.map(e => e.textContent)))[0].trim() === '1');
+  await p.goto(URL + '#archive/2026-12'); await p.waitForSelector('#ar-receipts');
+  await p.click('#ar-receipts'); await p.waitForTimeout(400);
+  check('archived receipts print', (await p.evaluate(() => window.__printed)) >= 1 && (await p.$$eval('#print-area .receipt-title', e => e.length)) === 3);
+  await p.click('#ar-print'); await p.waitForTimeout(300);
+  check('monthly closing statement printable', (await p.textContent('#print-area')).includes('كشف الاغلاق الشهري'));
+
+  console.log('Test E — closure protection');
+  await p.goto(URL + '#closing/close-2026-12'); await p.waitForSelector('#cw-go');
+  check('second closing blocked (critical check, button disabled)', (await p.textContent('#view')).includes('مغلق مسبقاً') && await p.isDisabled('#cw-go'));
+  const decPid = 2612001;
+  await p.goto(URL + '#edit/' + decPid); await p.waitForSelector('#period-alert');
+  check('archived record is read-only in the form', (await p.textContent('#period-alert')).includes('للقراءة فقط') && await p.isDisabled('input[name=PName]'));
+  await p.goto(URL + '#new'); await p.waitForSelector('#f input[name=PName]');
+  await p.fill('input[name=DT]', '2026-12-20'); await p.dispatchEvent('input[name=DT]', 'change'); await p.waitForTimeout(300);
+  check('registration into closed month refused (form locked, save disabled)', (await p.textContent('#period-alert')).includes('لا يمكن التسجيل') && await p.isDisabled('button[data-do="save"]') && !(await p.isDisabled('input[name=DT]')));
+  const refused = await p.evaluate(async () => { try { await DB.get('patients', 1); return 'n/a'; } catch (e) { return e.message; } });
+  void refused;
+  await p.goto(URL + '#closing'); await p.waitForSelector('[data-reopen="2026-12"]');
+  await p.click('[data-reopen="2026-12"]'); await p.waitForSelector('#m-in'); await p.fill('#m-in', 'تصحيح سعر فحص'); await p.click('[data-m="ok"]'); await p.waitForTimeout(500);
+  await p.goto(URL + '#admin/activity'); await p.waitForSelector('#ac-t');
+  const act = await p.textContent('#ac-t');
+  for (const a of ['اغلاق شهر', 'توليد لقطة الاغلاق', 'اعادة فتح شهر', 'فتح شهر']) check(`audit log contains "${a}"`, act.includes(a));
+
+  console.log('Test F — offline (local mode)');
+  await ctx.setOffline(true);
+  await register('مريض بدون انترنت', '2027-01-04');
+  const off = await p.evaluate(async () => (await DB.all('patients')).find(x => x.PName === 'مريض بدون انترنت'));
+  check('register patient offline', off && off.MonthlyNumber === 2);
+  await p.goto(URL + '#write/' + off.PID); await p.waitForSelector('#ed');
+  await p.click('#ed'); await p.keyboard.type('Normal liver size and homogeneous echotexture. No focal lesion. No ascites seen today.');
+  await p.waitForTimeout(700); await p.keyboard.press('Control+s'); await p.waitForTimeout(600);
+  check('write + save report offline', (await p.evaluate(async pid => (await DB.get('patients', pid)).State, off.PID)) === 'Completed');
+  check('dictionary works offline (assistant loaded)', /مصطلح طبي/.test(await p.textContent('#spell-state')));
+  await p.goto(URL + '#closing'); await p.waitForSelector('#per-table');
+  check('monthly records viewable offline', (await p.textContent('#per-table')).includes('2026-12'));
+  await ctx.setOffline(false);
+
+  console.log('Test H — UX / print');
+  for (const [name, vp] of [['tablet', { width: 820, height: 1180 }], ['mobile', { width: 390, height: 844 }]]) {
+    await p.setViewportSize(vp);
+    await p.goto(URL + '#write/2511005'); await p.waitForSelector('#ed');
+    const tabs = await p.isVisible('#m-tabs');
+    await p.screenshot({ path: path.join(OUT, `H-editor-${name}.png`) });
+    await p.click('#m-tabs button[data-p="assist"]'); await p.waitForTimeout(300);
+    check(`${name}: editor uses tabbed panels`, tabs && await p.isVisible('#side-assist'));
+    await p.goto(URL + '#home'); await p.waitForSelector('.hero-card');
+    const overflow = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    check(`${name}: dashboard has no horizontal overflow`, overflow <= 2, overflow);
+    await p.screenshot({ path: path.join(OUT, `H-home-${name}.png`), fullPage: true });
+  }
+  await p.setViewportSize({ width: 1440, height: 900 });
+  await p.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+  await p.goto(URL + '#home'); await p.waitForSelector('.hero-card'); await p.screenshot({ path: path.join(OUT, 'H-home-dark.png') });
+  await p.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
+  await p.goto(URL + '#write/2511005'); await p.waitForSelector('#ed');
+  await p.evaluate(() => { const d = document.createElement('div'); d.setAttribute('dir', 'rtl'); d.textContent = 'ملاحظة باللغة العربية داخل التقرير.'; document.querySelector('#ed').appendChild(d); document.querySelector('#ed').dispatchEvent(new Event('input')); });
+  await p.click('#saveprint'); await p.waitForTimeout(400);
+  if (await p.isVisible('#modal-root.open')) await p.click('[data-m="ok"]');
+  await p.waitForTimeout(500);
+  check('print = preview: same report markup', (await p.innerHTML('#print-area')).includes('homogeneous') && (await p.innerHTML('#print-area')).includes('dir="rtl"'));
+  await p.emulateMedia({ media: 'print' });
+  await p.pdf({ path: path.join(OUT, 'H-report.pdf'), preferCSSPageSize: true, printBackground: true });
+  await p.emulateMedia({ media: 'screen' });
+  check('A4 report PDF generated', fs.statSync(path.join(OUT, 'H-report.pdf')).size > 20000);
+
+  console.log('Member permissions');
+  await p.click('[data-action="logout"]'); await p.waitForSelector('select[name=u]');
+  await p.evaluate(async h => { const u = await DB.get('users', 'member'); u.PassHash = h; await DB.put('users', u); }, sha('rw::member::m1'));
+  await login('member', 'm1');
+  const nav = await p.textContent('#nav');
+  check('member sees archive but not admin/accounting', nav.includes('الأرشيف') && !nav.includes('ادوات النظام') && !nav.includes('المحاسبة'));
+  await p.goto(URL + '#closing'); await p.waitForSelector('#per-table');
+  check('member cannot close or reopen months', !(await p.$('[data-reopen]')) && !(await p.$('a[href^="#closing/close-"]')));
+
+  const relevant = errors.filter(e => !/favicon|ERR_FILE_NOT_FOUND|net::ERR_INTERNET_DISCONNECTED/.test(e));
+  check('no JavaScript errors during the run', relevant.length === 0, relevant);
+  await browser.close();
+  console.log(`\n${pass} passed, ${fail} failed — screenshots in ${OUT}`);
+  if (fail) process.exitCode = 1;
+})().catch(e => { console.error(e); process.exit(1); });

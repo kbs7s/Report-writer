@@ -36,6 +36,10 @@
     filter: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>',
     check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="16" height="16"><polyline points="20 6 9 17 4 12"/></svg>',
     clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
+    archive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><line x1="10" y1="12" x2="14" y2="12"/></svg>',
+    chart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/><line x1="3" y1="20" x2="21" y2="20"/></svg>',
+    book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>',
+    lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
     wallet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>',
   };
 
@@ -206,6 +210,14 @@
     currency: 'الف دينار',
     signature: 'Dr. Nibras Jaleel Al-Obaidi\nSpecialist Radiologist',
     receiptThanks: 'شكرا لاختيارك مركزنا .. نعمل دائما لخدمتكم',
+    hospitalName: 'مستشفى الشفاء الاهلي',
+    hospitalUnit: 'قسم الاشعة والرنين والمفراس',
+    // report writing
+    editorFont: 'Times New Roman', editorFontSize: 16, editorLang: 'en', spellcheck: true, browserSpellcheck: false,
+    autosaveSec: 30, qualityBeforePrint: true, editorLayout: '3col', minReportWords: 15, pageNumbers: true,
+    // accounting & archive
+    trackPayments: false, allowReportsInClosedPeriod: true, membersViewArchive: true,
+    autoDownloadBackupOnClose: true, keepBackups: 20, csvDelimiter: ',',
     templates: [
       { name: 'BRAIN MRI native - normal', html: '<div><font color="#0072BC"><b>BRAIN MRI native</b></font></div><div>&nbsp;</div><div>Normal gray and white matter parenchymal signal and differentiation. No mid line shift. No hydrocephalus. No bleeding. No major acute infarction. No detectable masses as native scan.</div><div>&nbsp;</div><div>Basal ganglia are normal. Brain stem is normal.</div><div>&nbsp;</div><div>Normal looking sellar &amp; suprasellar area, no SOL.</div><div>&nbsp;</div><div>Please correlate clinically and compare with old images if available.</div>' },
       { name: 'LUMBOSACRAL SPINE MRI - normal', html: '<div><font color="#0072BC"><b>Lumbosacral SPINE MRI WITH MYELOGRAM</b></font></div><div>&nbsp;</div><div>No disc dehydration. No disc space narrowing. No osteophytes. No anterolisthesis. No endplate degenerative bone changes.</div><div>&nbsp;</div><div>No discitis changes. No compressed fractures.</div><div>&nbsp;</div><div>Please correlate clinically.</div>' },
@@ -214,6 +226,75 @@
   };
   const S = { user: null, settings: { ...DEFAULTS }, dirtyGuard: null };
   const isAdmin = () => S.user && S.user.Role === 'Admin';
+  const canViewArchive = () => isAdmin() || (S.user && S.settings.membersViewArchive !== false);
+  const Spell = RW_Spell.createEngine();
+  const Dict = RW_Dict.createDict(DB);
+  const Acct = RW_Accounting.createAccounting(DB, { hash: s => sha256(s), settings: () => S.settings });
+  const curPeriod = () => Acct.periodKeyOf(today());
+  const money = n => (n == null ? '—' : Number(n).toLocaleString('en-US'));
+  const errMsg = e => (e && e.message) || String(e);
+  const STATUS_AR = { Open: 'مفتوح', Closed: 'مغلق', Reopened: 'معاد فتحه' };
+
+  /* ================= Backups (history kept locally in the 'backups' store) ================= */
+  async function collectBackup() {
+    const data = { app: 'report-writer', version: 2, schemaVersion: S.settings.schemaVersion || 1, exported: new Date().toISOString() };
+    for (const s of Object.keys(DB.STORES)) if (!DB.LOCAL_ONLY.has(s)) data[s] = await DB.all(s);
+    return data;
+  }
+  async function contentHash(data) { const { exported, ...rest } = data; return sha256(JSON.stringify(rest)); }
+  async function createBackup(reason, { download: dl = false, pinned = false } = {}) {
+    const data = await collectBackup();
+    const json = JSON.stringify(data);
+    const h = await contentHash(data);
+    const list = (await DB.all('backups')).sort((a, b) => b.CreatedAt.localeCompare(a.CreatedAt));
+    let rec = list.find(b => b.Hash === h);
+    const duplicate = !!rec;
+    if (!rec) {
+      rec = { id: 'B' + Date.now(), CreatedAt: new Date().toISOString(), Reason: reason, CreatedBy: S.user ? S.user.UserName : 'system',
+        Hash: h, Size: json.length, Pinned: pinned, Counts: Object.fromEntries(Object.keys(data).filter(k => Array.isArray(data[k])).map(k => [k, data[k].length])), Data: json };
+      await DB.put('backups', rec);
+      const unpinned = list.filter(b => !b.Pinned);
+      const keep = Math.max(3, +S.settings.keepBackups || 20);
+      for (const old of unpinned.slice(keep - 1)) await DB.del('backups', old.id);
+    } else if (pinned && !rec.Pinned) { rec.Pinned = true; await DB.put('backups', rec); }
+    if (dl) download(`report-writer-backup_${today()}_${nowTime().replace(/:/g, '')}.json`, rec.Data, 'application/json');
+    return { id: rec.id, duplicate, hash: h };
+  }
+
+  /* ================= Database migration (v1 -> v2) ================= */
+  async function runMigrations() {
+    if ((S.settings.schemaVersion || 1) >= 2) return null;
+    const before = await DB.all('patients');
+    const bk = await createBackup('نسخة استرداد تلقائية قبل ترقية قاعدة البيانات (v1 → v2)', { pinned: true });
+    const r = await Acct.migratePatients('migration');
+    await Dict.seedMedicalTerms();
+    const after = await DB.all('patients');
+    const missing = after.filter(p => /^\d{4}-\d{2}/.test(p.DT || '') && (p.MonthlyNumber == null || !p.PeriodKey));
+    const entry = { at: new Date().toISOString(), from: 1, to: 2, patientsBefore: before.length, patientsAfter: after.length, updated: r.updated, backupId: bk.id,
+      ok: after.length === before.length && !missing.length };
+    await saveSetting('migrationLog', [...(S.settings.migrationLog || []), entry]);
+    if (!entry.ok) throw new Error(`فشل التحقق من الترحيل (قبل ${before.length} / بعد ${after.length}، بدون رقم ${missing.length}). البيانات الاصلية محفوظة في النسخة الاحتياطية ${bk.id}.`);
+    await saveSetting('schemaVersion', 2);
+    await Acct.log({ user: 'system', action: 'Database migrated', description: `v1 → v2: ${before.length} مريض، تحديث ${r.updated} سجل، نسخة احتياطية ${bk.id}` });
+    return entry;
+  }
+
+  /* ================= Spelling engine bootstrap ================= */
+  S.spellReady = false;
+  async function initSpell() {
+    try {
+      if (!Spell.general.size) Spell.setGeneral(await RW_Spell.loadGeneralWords(RW_Spell.EN_WORDS_B64));
+      await Dict.seedMedicalTerms();
+      await Dict.loadInto(Spell, S.user ? S.user.UserName : '');
+      if (!(await DB.get('learningStatistics', '__meta'))) {
+        await Dict.learnFromReports(await DB.all('patients'), Spell);
+        await Dict.loadInto(Spell, S.user ? S.user.UserName : '');
+      }
+      S.spellReady = true;
+      window.dispatchEvent(new Event('rw-spell-ready'));
+    } catch (e) { console.error('spell init', e); }
+  }
+  async function reloadDictionary() { await Dict.loadInto(Spell, S.user ? S.user.UserName : ''); window.dispatchEvent(new Event('rw-spell-ready')); }
 
   async function loadSettings() {
     const rows = await DB.all('settings');
@@ -228,14 +309,16 @@
     await DB.put('audit', { id: 'a' + ts.getTime() + Math.random().toString(36).slice(2, 6), UserName, Timestamp: local, Status });
   }
 
-  async function nextPID(dateStr) {
-    const d = dateStr || today();
-    const prefix = Number(d.slice(2, 4) + d.slice(5, 7));
-    const all = await DB.all('patients');
-    let max = 0;
-    all.forEach(p => { if (Math.floor(p.PID / 1000) === prefix) max = Math.max(max, p.PID % 1000); });
-    return prefix * 1000 + max + 1;
+  /* Preview only — the real number is allocated atomically when the patient is saved */
+  async function previewNumber(dateStr) {
+    const key = Acct.periodKeyOf(dateStr || today());
+    const c = await DB.get('sequenceCounters', key);
+    const n = ((c && c.Last) || 0) + 1;
+    return { key, n, pid: Acct.pidFor(key, n) };
   }
+  async function nextPID(dateStr) { return (await previewNumber(dateStr)).pid; }
+  const digits = v => String(v || '').replace(/\D/g, '').slice(-10);
+  const normName = v => RW_Spell.normArabic(String(v || '').trim().replace(/\s+/g, ' '));
 
   /* ================= Router ================= */
   const routes = {};
@@ -245,6 +328,8 @@
     ['today', 'مرضى اليوم', 'today'],
     ['all', 'كل المرضى', 'all'],
     ['search', 'البحث في النظام', 'search'],
+    ['accounting', 'المحاسبة والتقارير المالية', 'chart', true],
+    ['closing', 'إغلاق الشهر والأرشيف', 'archive', 'archive'],
     ['admin', 'ادوات النظام', 'admin', true],
     ['password', 'تغير كلمة السر', 'key'],
   ];
@@ -257,6 +342,9 @@
     all: 'سجل كل المرضى',
     search: 'البحث في النظام',
     admin: 'ادوات النظام',
+    accounting: 'المحاسبة والتقارير المالية',
+    closing: 'إغلاق الشهر والأرشيف الشهري',
+    archive: 'الأرشيف الشهري',
     password: 'تغير كلمة السر',
   };
 
@@ -270,6 +358,17 @@
       el.classList.toggle('hidden', pend === 0);
     }
   }
+
+  function updateSyncBadge() {
+    const b = $('#backend-badge'); if (!b) return;
+    const st = DB.sync;
+    if (DB.adapter.name !== 'firebase') { b.textContent = 'محلي'; b.className = 'badge local'; b.title = 'البيانات محفوظة على هذا الجهاز'; return; }
+    if (!st.online) { b.textContent = 'غير متصل'; b.className = 'badge sync-off'; b.title = 'سيتم ارسال التغييرات عند عودة الاتصال'; }
+    else if (st.pending) { b.textContent = 'جاري المزامنة…'; b.className = 'badge fb'; b.title = 'تغييرات بانتظار الوصول الى Firebase'; }
+    else { b.textContent = 'Firebase ✓'; b.className = 'badge sync-ok'; b.title = st.lastSync ? 'آخر مزامنة ' + fmtTs(st.lastSync.replace('Z', '')) : 'متصل'; }
+    if (st.conflicts) b.title += ` — تعارضات: ${st.conflicts}`;
+  }
+  window.addEventListener('rw-sync', updateSyncBadge);
 
   async function render() {
     closeDrawer();
@@ -293,11 +392,9 @@
     $('#who-role').textContent = S.user.Role === 'Admin' ? 'مدير النظام' : 'مستخدم';
     $('#user-avatar').textContent = (S.user.UserName || 'م').slice(0, 1).toUpperCase();
 
-    const b = $('#backend-badge');
-    b.textContent = DB.adapter.name === 'firebase' ? 'Firebase' : 'محلي';
-    b.className = 'badge ' + (DB.adapter.name === 'firebase' ? 'fb' : 'local');
+    updateSyncBadge();
 
-    $('#nav').innerHTML = NAV.filter(n => !n[3] || isAdmin())
+    $('#nav').innerHTML = NAV.filter(n => !n[3] || (n[3] === 'archive' ? canViewArchive() : isAdmin()))
       .map(([h, t, ico]) => `<a href="#${h}" class="${h === name ? 'active' : ''}" title="${t}">
         ${ICO[ico]}
         <span class="nav-label">${t}</span>
@@ -306,7 +403,8 @@
     $('#topbar-title').textContent = PAGE_TITLES[name] || 'الواجهة الرئيسية';
 
     const fn = routes[name] || routes.home;
-    if (name === 'admin' && !isAdmin()) return routes.home();
+    if (['admin', 'accounting'].includes(name) && !isAdmin()) return routes.home();
+    if (['closing', 'archive'].includes(name) && !canViewArchive()) return routes.home();
     window.scrollTo(0, 0);
     try {
       await fn(arg);
@@ -453,6 +551,7 @@
         Store.sset('rw.user', JSON.stringify(S.user));
         Store.set('rw.lastUser', u);
         await audit(u, 'Successful Login');
+        reloadDictionary().catch(() => {});
         location.hash = 'home'; render();
       } else {
         await audit(u, 'Failed Login');
@@ -466,11 +565,25 @@
   routes.home = async function () {
     const pts = await DB.all('patients');
     const t = today();
+    const pk = curPeriod();
     const todays = pts.filter(p => p.DT === t).sort((a, b) => a.PID - b.PID);
     const pend = todays.filter(p => p.State !== 'Completed');
     const done = todays.filter(p => p.State === 'Completed');
     const pct = todays.length ? Math.round((done.length / todays.length) * 100) : 0;
     const todayRev = todays.reduce((s, p) => s + (+p.PRICE || 0), 0);
+    const monthRows = Acct.inPeriod(pts, pk);
+    const ms = Acct.summarize(monthRows, { trackPayments: S.settings.trackPayments });
+    const period = await Acct.getPeriod(pk);
+    const periods = await Acct.listPeriods();
+    const lastClosed = periods.find(x => x.Status === 'Closed');
+    const openPast = periods.filter(x => x.PeriodKey < pk && x.Status !== 'Closed').length;
+    const recent = pts.filter(p => p.State === 'Completed').sort((a, b) => String(b._updatedAt || b.PRINTDATE || b.DT).localeCompare(String(a._updatedAt || a.PRINTDATE || a.DT))).slice(0, 6);
+
+    // daily examinations of the current month (simple bar chart)
+    const { StartDate, EndDate } = Acct.periodBounds(pk);
+    const days = []; for (let d = 1; d <= +EndDate.slice(8); d++) days.push(`${pk}-${pad(d)}`);
+    const perDay = days.map(d => ({ d, n: monthRows.filter(p => p.DT === d).length, s: monthRows.filter(p => p.DT === d).reduce((x, p) => x + (+p.PRICE || 0), 0) }));
+    const maxN = Math.max(1, ...perDay.map(x => x.n));
 
     const tiles = [
       ['new', 'plus', 'مريض جديد', 'تسجيل فحص وطباعة الوصل'],
@@ -479,16 +592,20 @@
       ['search', 'search', 'البحث في النظام', 'بالاسم، الهاتف او التسلسل'],
       ['password', 'key', 'تغير كلمة السر', 'تحديث بيانات الحساب'],
     ];
-    if (isAdmin()) tiles.push(['admin', 'admin', 'ادوات النظام', 'المستخدمين، الاعدادات والنسخ']);
+    if (isAdmin()) tiles.push(['accounting', 'chart', 'المحاسبة', 'ملخصات مالية يومية وشهرية وسنوية']);
+    if (canViewArchive()) tiles.push(['closing', 'archive', 'إغلاق الشهر والأرشيف', `الشهر الحالي: ${STATUS_AR[(period && period.Status) || 'Open']}`]);
+    if (isAdmin()) tiles.push(['admin', 'admin', 'ادوات النظام', 'المستخدمين، القاموس، الاعدادات والنسخ']);
 
     const queueRows = [...pend, ...done].slice(0, 8);
+    const stat = (ico, cls, label, val, extra = '') => `<div class="stat"><div class="stat-ico ${cls}">${ICO[ico]}</div><div class="stat-body"><div class="stat-label">${label}</div><div class="stat-val num">${val}</div>${extra}</div></div>`;
     view().innerHTML = `
+      ${S.migrationError && isAdmin() ? `<div class="alert err">${ICO.lock} <div><b>تعذر اكمال ترقية قاعدة البيانات</b><br>${esc(S.migrationError)}</div></div>` : ''}
       <div class="hero-card">
         <div class="hero-info">
           <img class="hero-logo" src="${IMG.logo}" alt="">
           <div>
-            <h1>مستشفى الشفاء الاهلي</h1>
-            <p>قسم الاشعة والرنين والمفراس — تاريخ اليوم: <span class="num">${fmtDate(t)}</span></p>
+            <h1>${esc(S.settings.hospitalName)}</h1>
+            <p>${esc(S.settings.hospitalUnit)} — تاريخ اليوم: <span class="num">${fmtDate(t)}</span> · الفترة المحاسبية: <b>${esc(Acct.periodName(pk))}</b></p>
           </div>
         </div>
         <div class="hero-actions">
@@ -497,42 +614,39 @@
         </div>
       </div>
 
+      <h2 class="section-title">اليوم</h2>
       <div class="stats">
-        <div class="stat">
-          <div class="stat-ico">${ICO.today}</div>
-          <div class="stat-body">
-            <div class="stat-label">مرضى اليوم</div>
-            <div class="stat-val num">${todays.length}</div>
+        ${stat('today', '', 'مرضى / فحوصات اليوم', todays.length)}
+        ${stat('clock', 'amber', 'تقارير بانتظار الكتابة', pend.length)}
+        ${stat('check', 'green', `تقارير مكتملة (${done.length}/${todays.length})`, pct + '%', `<div class="progress-bar"><span style="width:${pct}%"></span></div>`)}
+        ${isAdmin() ? stat('wallet', 'teal', 'المبلغ المفوتر اليوم', `${money(todayRev)} <small>${esc(S.settings.currency)}</small>`) : ''}
+      </div>
+
+      <h2 class="section-title">الشهر الحالي — ${esc(Acct.periodName(pk))} <span class="badge ${period && period.Status === 'Closed' ? 'fb' : 'local'}">${STATUS_AR[(period && period.Status) || 'Open']}</span></h2>
+      <div class="stats">
+        ${stat('all', '', 'فحوصات الشهر', ms.TotalExaminations)}
+        ${stat('check', 'green', 'تقارير مكتملة', ms.CompletedReports)}
+        ${stat('clock', 'amber', 'بانتظار التقرير', ms.PendingReports)}
+        ${isAdmin() ? stat('wallet', 'teal', 'المبلغ المفوتر للشهر', `${money(ms.TotalRevenue)} <small>${esc(S.settings.currency)}</small>`, `<small class="muted">MRI ${money(ms.TotalMRI)} · CT ${money(ms.TotalCT)}</small>`) : ''}
+      </div>
+
+      <div class="dash-grid">
+        <div class="card">
+          <h2>الفحوصات اليومية خلال ${esc(Acct.periodName(pk))}</h2>
+          <div class="bar-chart" role="img" aria-label="عدد الفحوصات لكل يوم">
+            ${perDay.map(x => `<div class="bc-col ${x.d === t ? 'today' : ''}" title="${fmtDate(x.d)}: ${x.n} فحص${isAdmin() ? ' — ' + money(x.s) : ''}"><span style="height:${Math.round((x.n / maxN) * 100)}%"></span><i>${+x.d.slice(8)}</i></div>`).join('')}
           </div>
         </div>
-        <div class="stat">
-          <div class="stat-ico amber">${ICO.clock}</div>
-          <div class="stat-body">
-            <div class="stat-label">بانتظار التقرير</div>
-            <div class="stat-val num">${pend.length}</div>
-          </div>
+        <div class="card">
+          <h2>حالة الأرشيف الشهري</h2>
+          <div class="kv"><span>الفترة الحالية</span><b>${esc(Acct.periodName(pk))} — ${STATUS_AR[(period && period.Status) || 'Open']}</b></div>
+          <div class="kv"><span>آخر شهر مغلق</span><b>${lastClosed ? `${esc(lastClosed.PeriodName)} <small class="muted">(${fmtTs((lastClosed.ClosedAt || '').replace('Z', '').slice(0, 19))} — ${esc(lastClosed.ClosedBy || '')})</small>` : 'لا يوجد بعد'}</b></div>
+          <div class="kv"><span>اشهر سابقة غير مغلقة</span><b class="${openPast ? 'warn-txt' : ''}">${openPast}</b></div>
+          ${canViewArchive() ? '<a class="btn small ghost" href="#closing" style="margin-top:10px">فتح صفحة الاغلاق والأرشيف</a>' : ''}
         </div>
-        <div class="stat">
-          <div class="stat-ico green">${ICO.check}</div>
-          <div class="stat-body">
-            <div class="stat-label">نسبة الانجاز اليوم (${done.length}/${todays.length})</div>
-            <div class="stat-val num">${pct}%</div>
-            <div class="progress-bar"><span style="width:${pct}%"></span></div>
-          </div>
-        </div>
-        ${isAdmin() ? `<div class="stat">
-          <div class="stat-ico teal">${ICO.wallet}</div>
-          <div class="stat-body">
-            <div class="stat-label">مبلغ اليوم</div>
-            <div class="stat-val num">${todayRev} <small>${esc(S.settings.currency)}</small></div>
-          </div>
-        </div>` : ''}
-        <div class="stat">
-          <div class="stat-ico">${ICO.all}</div>
-          <div class="stat-body">
-            <div class="stat-label">اجمالي السجلات</div>
-            <div class="stat-val num">${pts.length}</div>
-          </div>
+        <div class="card">
+          <h2>آخر التقارير المكتملة</h2>
+          ${recent.length ? recent.map(p => `<a class="recent-row" href="#write/${p.PID}"><b>${esc(p.PName)}</b><span class="muted">${esc(p.TestType)} · ${fmtDate(p.DT)}</span></a>`).join('') : '<p class="muted">لا توجد تقارير بعد</p>'}
         </div>
       </div>
 
@@ -550,10 +664,10 @@
           <a href="#today" class="btn small ghost">عرض الكل (${todays.length})</a>
         </div>
         ${queueRows.length ? `<div style="overflow-x:auto"><table class="list"><thead><tr>
-          <th>التسلسل</th><th>اسم المريض</th><th>العمر</th><th>الطبيب</th><th>الفحص</th><th>الحالة</th><th>الاجراءات</th>
+          <th>الرقم الشهري</th><th>اسم المريض</th><th>العمر</th><th>الطبيب</th><th>الفحص</th><th>الحالة</th><th>الاجراءات</th>
         </tr></thead><tbody>
           ${queueRows.map(p => `<tr>
-            <td class="num"><b>${p.PID}</b></td>
+            <td class="num"><b>${p.MonthlyNumber ?? '-'}</b> <small class="muted">${p.PID}</small></td>
             <td><b>${esc(p.PName)}</b></td>
             <td class="num">${esc(p.PAGE)}</td>
             <td>${esc(p.Dname)}</td>
@@ -588,17 +702,20 @@
 
     view().innerHTML = `
       <div class="page-head">
-        <h1>${isNew ? 'اضافة معلومات المريض' : `تعديل بيانات المريض <span class="badge num">#${esc(p.PID)}</span>`}</h1>
+        <h1>${isNew ? 'اضافة معلومات المريض' : `تعديل بيانات المريض <span class="badge num">#${esc(p.MonthlyNumber ?? p.PID)}</span>`}</h1>
         <a class="btn small ghost" href="javascript:history.back()">رجوع</a>
       </div>
-      <form id="f" autocomplete="off">
+      <div id="period-alert"></div>
+      <form id="f" autocomplete="off" novalidate>
         <div class="card">
           <h2>1. البيانات الشخصية للمريض</h2>
           <div class="grid">
-            <div class="field"><label>تسلسل المريض</label><input name="PID" value="${esc(p.PID)}" readonly class="ltr num"></div>
+            <div class="field"><label>الرقم الشهري ${isNew ? '<span class="badge local">يحجز عند الحفظ</span>' : ''}</label>
+              <div class="monthly-no"><b id="mn-val" class="num">${esc(p.MonthlyNumber ?? '-')}</b><span id="mn-period">${esc(Acct.periodName(p.PeriodKey || Acct.periodKeyOf(p.DT)))}</span></div></div>
+            <div class="field"><label>التسلسل الدائم (PID)</label><input name="PID" value="${esc(p.PID)}" readonly class="ltr num"></div>
             <div class="field"><label>تاريخ الفحص</label><input name="DT" type="date" value="${esc(p.DT)}" required></div>
-            <div class="field" style="grid-column: span 2"><label>اسم المريض الكامل *</label><input name="PName" value="${esc(p.PName)}" required placeholder="الاسم الثلاثي للمريض"></div>
-            <div class="field"><label>العمر</label><input name="PAGE" value="${esc(p.PAGE)}" inputmode="numeric" placeholder="مثال: 35"></div>
+            <div class="field" style="grid-column: span 2"><label>اسم المريض الكامل *</label><input name="PName" value="${esc(p.PName)}" required placeholder="الاسم الثلاثي للمريض"><small class="field-err" data-for="PName"></small></div>
+            <div class="field"><label>العمر</label><input name="PAGE" value="${esc(p.PAGE)}" inputmode="numeric" placeholder="مثال: 35"><small class="field-err" data-for="PAGE"></small></div>
             <div class="field">
               <label>الجنس</label>
               <input type="hidden" name="PSEX" value="${esc(p.PSEX)}">
@@ -606,9 +723,10 @@
                 ${['ذكر', 'انثى'].map(g => `<button type="button" class="seg-btn ${p.PSEX === g ? 'active' : ''}" data-val="${g}">${g}</button>`).join('')}
               </div>
             </div>
-            <div class="field"><label>رقم الهاتف</label><input name="PHONE" value="${esc(p.PHONE)}" class="ltr num" inputmode="tel" placeholder="07xxxxxxxxx"></div>
+            <div class="field"><label>رقم الهاتف</label><input name="PHONE" value="${esc(p.PHONE)}" class="ltr num" inputmode="tel" placeholder="07xxxxxxxxx"><small class="field-err" data-for="PHONE"></small></div>
             <div class="field"><label>اسم الطبيب المحول</label><input name="Dname" value="${esc(p.Dname)}" list="dl-doc" placeholder="اختر او اكتب اسم الطبيب"></div>
           </div>
+          <div id="dup-box"></div>
         </div>
 
         <div class="card">
@@ -630,8 +748,9 @@
             </div>
             <div class="field">
               <label><span>السعر (${esc(st.currency)})</span> <span id="price-tag" class="badge">تلقائي</span></label>
-              <input name="PRICE" type="number" value="${esc(p.PRICE)}" min="0" class="num">
+              <input name="PRICE" type="number" value="${esc(p.PRICE)}" min="0" class="num"><small class="field-err" data-for="PRICE"></small>
             </div>
+            ${st.trackPayments ? `<div class="field"><label>المبلغ المستلم فعلياً (${esc(st.currency)})</label><input name="PAID" type="number" min="0" class="num" value="${esc(p.PAID ?? '')}" placeholder="اتركه فارغاً اذا لم يُستلم"></div>` : ''}
             <div class="field"><label>الفاحص</label><select name="Testeer">${opts(withCur(st.testers, p.Testeer), p.Testeer, true)}</select></div>
             <div class="field wide">
               <label>الملاحظات</label>
@@ -655,6 +774,7 @@
             <button class="btn soft" data-do="report">حفظ وكتابة التقرير</button>
             ${isNew ? '<button class="btn ghost" type="reset" data-do="reset">مسح الحقول</button>' : ''}
             ${!isNew && isAdmin() ? '<button class="btn red" type="button" id="del-btn">حذف المريض</button>' : ''}
+            ${!isNew ? `<a class="btn ghost" href="#write/${p.PID}">فتح التقرير</a>` : ''}
             <span class="spacer"></span>
             <a class="btn ghost" href="javascript:history.back()">رجوع</a>
           </div>
@@ -663,6 +783,58 @@
 
     const f = $('#f');
     let priceTouched = !isNew;
+    let locked = false;
+    const periodOf = () => Acct.periodKeyOf(f.DT.value || p.DT);
+    const refreshPeriod = async () => {
+      const key = periodOf();
+      const per = await Acct.getPeriod(key);
+      const closed = per && per.Status === 'Closed';
+      $('#mn-period').textContent = Acct.periodName(key);
+      if (isNew) {
+        const pv = await previewNumber(f.DT.value);
+        $('#mn-val').textContent = pv.n; f.PID.value = pv.pid;
+      }
+      locked = !!closed;
+      $('#period-alert').innerHTML = closed ? `<div class="alert warn">${ICO.lock}<div><b>${isNew ? 'لا يمكن التسجيل في هذا التاريخ' : 'سجل للقراءة فقط'}</b><br>
+        شهر ${esc(Acct.periodName(key))} مغلق محاسبياً${per.ClosedBy ? ` (اغلقه ${esc(per.ClosedBy)})` : ''}. ${isAdmin() ? 'يمكنك اعادة فتحه من صفحة اغلاق الشهر.' : 'راجع المدير لاعادة فتحه.'}
+        ${isNew ? '' : '<br>يمكن مع ذلك كتابة التقرير الطبي الناقص من شاشة التقرير.'}</div></div>`
+        : (isNew && key < curPeriod() ? `<div class="alert info">تسجيل بتاريخ في شهر سابق (${esc(Acct.periodName(key))}) — سيتم تسجيل ذلك في سجل التدقيق.</div>` : '');
+      $$('input:not([readonly]),select,textarea', f).forEach(x => { x.disabled = locked && !(isNew && x.name === 'DT'); });
+      $$('.seg-btn,.chip', f).forEach(x => { x.disabled = locked; });
+      $$('button[data-do="save"],button[data-do="print"],button[data-do="report"],#del-btn', f).forEach(x => { x.disabled = locked; });
+      if (!isNew && locked) { const pr = $$('button[data-do="print"]', f)[0]; if (pr) { pr.disabled = false; pr.dataset.do = 'reprint'; pr.innerHTML = `${ICO.print} طباعة الوصل`; } }
+    };
+
+    /* duplicate patient warning */
+    const all2 = all;
+    const checkDup = () => {
+      const ph = digits(f.PHONE.value), nm = normName(f.PName.value);
+      if (!ph && nm.length < 5) { $('#dup-box').innerHTML = ''; return []; }
+      const hits = all2.filter(x => x.PID !== p.PID && ((ph.length >= 9 && digits(x.PHONE) === ph) || (nm.length >= 5 && normName(x.PName) === nm)))
+        .sort((a, b) => String(b.DT).localeCompare(String(a.DT)));
+      const sameDay = hits.filter(x => x.DT === f.DT.value);
+      $('#dup-box').innerHTML = hits.length ? `<div class="alert ${sameDay.length ? 'warn' : 'info'}"><div>
+        <b>${sameDay.length ? 'تنبيه: يوجد مريض بنفس الاسم/الهاتف مسجل في نفس اليوم' : `مريض سابق بنفس الاسم او الهاتف (${hits.length})`}</b>
+        <div class="dup-list">${hits.slice(0, 5).map(x => `<a href="#edit/${x.PID}" target="_self">${esc(x.PName)} · ${fmtDate(x.DT)} · ${esc(x.TestType)} ${esc(x.Contrast)} · <span class="num">${esc(x.PHONE)}</span></a>`).join('')}</div>
+        </div></div>` : '';
+      return sameDay;
+    };
+    f.PHONE.addEventListener('change', checkDup); f.PName.addEventListener('change', checkDup);
+
+    const setErr = (name, msg) => { const el = $(`.field-err[data-for="${name}"]`, f); if (el) el.textContent = msg || ''; if (f[name]) f[name].classList.toggle('invalid', !!msg); };
+    const validate = () => {
+      let ok = true;
+      ['PName', 'PAGE', 'PHONE', 'PRICE'].forEach(k => setErr(k, ''));
+      if (f.PName.value.trim().length < 2) { setErr('PName', 'اسم المريض مطلوب'); ok = false; }
+      const age = f.PAGE.value.trim();
+      if (age && !/^\d{1,3}(\s*(سنة|شهر|يوم|y|m|d))?$/i.test(age)) setErr('PAGE', 'تأكد من العمر (رقم)');
+      if (age && /^\d+$/.test(age) && +age > 130) { setErr('PAGE', 'العمر غير منطقي'); ok = false; }
+      const ph = f.PHONE.value.trim();
+      if (ph && !/^0?7\d{9}$/.test(ph.replace(/[\s-]/g, ''))) setErr('PHONE', 'رقم الهاتف لا يطابق الصيغة 07xxxxxxxxx (تحذير فقط)');
+      if (f.PRICE.value === '' || +f.PRICE.value < 0) { setErr('PRICE', 'السعر مطلوب ولا يكون سالباً'); ok = false; }
+      if (!f.DT.value) ok = false;
+      return ok;
+    };
     const priceTag = $('#price-tag');
     const updatePriceTag = () => {
       priceTag.textContent = priceTouched ? 'يدوي' : 'تلقائي';
@@ -696,8 +868,9 @@
       f.Notess.focus();
     });
 
-    if (isNew) { autoPrice(); f.DT.onchange = async () => { f.PID.value = await nextPID(f.DT.value); }; }
-    else updatePriceTag();
+    if (isNew) { autoPrice(); f.DT.onchange = refreshPeriod; }
+    else { updatePriceTag(); f.DT.onchange = refreshPeriod; }
+    await refreshPeriod();
 
     let action = 'save';
     $$('button[data-do]', f).forEach(b => b.addEventListener('click', () => { action = b.dataset.do; }));
@@ -712,7 +885,9 @@
           danger: true,
         });
         if (!ok) return;
+        if (await Acct.isClosed(p.PeriodKey || Acct.periodKeyOf(p.DT))) return toast('لا يمكن حذف مريض ضمن شهر مغلق', 'err');
         await DB.del('patients', p.PID);
+        await Acct.log({ user: S.user.UserName, action: 'Patient deleted', period: p.PeriodKey || Acct.periodKeyOf(p.DT), recordId: p.PID, description: `${p.PName} — ${p.TestType} ${p.Contrast} — ${p.PRICE}` });
         toast('تم حذف سجل المريض');
         go('all');
       };
@@ -720,7 +895,7 @@
 
     f.onreset = () => setTimeout(async () => {
       f.DT.value = today();
-      f.PID.value = await nextPID();
+      $('#dup-box').innerHTML = ''; await refreshPeriod();
       f.PSEX.value = '';
       f.TestType.value = st.testTypes[0] || 'MRI';
       f.Contrast.value = st.contrasts[0] || 'Native';
@@ -733,28 +908,49 @@
       f.PName.focus();
     });
 
+    let saving = false;
     f.onsubmit = async e => {
       e.preventDefault();
+      if (saving) return;
+      if (action === 'reprint') return printReceipt(p);
+      if (locked) return toast('هذا الشهر مغلق محاسبياً', 'err');
+      if (!validate()) { toast('يرجى تصحيح الحقول المؤشرة', 'err'); const bad = $('.invalid', f); if (bad) bad.focus(); return; }
+      if (isNew && checkDup().length) {
+        const ok = await showModal({ title: 'مريض مكرر محتمل', message: 'يوجد مريض بنفس الاسم او الهاتف مسجل في نفس اليوم. هل تريد تسجيله مرة اخرى (فحص اضافي)؟', confirmText: 'نعم، سجل فحصاً جديداً' });
+        if (!ok) return;
+      }
       const rec = { ...p };
       ['DT', 'PName', 'PAGE', 'PSEX', 'PHONE', 'Dname', 'TestType', 'Contrast', 'Testeer', 'Notess'].forEach(k => { rec[k] = f[k].value.trim(); });
       rec.PRICE = Number(f.PRICE.value) || 0;
-      if (isNew) {
-        rec.PID = await nextPID(rec.DT);
-        while (await DB.get('patients', rec.PID)) rec.PID++;
-      }
-      await DB.put('patients', rec);
+      if (f.PAID) rec.PAID = f.PAID.value === '' ? '' : Number(f.PAID.value);
+      saving = true;
+      let saved;
+      try {
+        if (isNew) {
+          saved = await Acct.registerPatient(rec, S.user.UserName, { today: today() });
+        } else {
+          rec.UpdatedBy = S.user.UserName;
+          const info = await Acct.checkEdit(p, rec);
+          await DB.put('patients', rec);
+          await Acct.logEdit(p, rec, S.user.UserName, info);
+          saved = rec;
+        }
+      } catch (err) { saving = false; return toast(errMsg(err), 'err'); }
+      saving = false;
       await refreshNavBadge();
-      toast(`تم الحفظ — تسلسل المريض ${rec.PID}`);
-      if (action === 'print') await printReceipt(rec);
-      if (action === 'report') return go('write/' + rec.PID);
+      toast(isNew ? `تم الحفظ — الرقم الشهري ${saved.MonthlyNumber} (${Acct.periodName(saved.PeriodKey)})${saved.SeqProvisional ? ' — رقم مؤقت (بدون اتصال)' : ''}` : 'تم حفظ التعديلات');
+      const rec2 = saved;
+      if (action === 'print') await printReceipt(rec2);
+      if (action === 'report') return go('write/' + rec2.PID);
       if (isNew) f.reset();
       else if (action === 'save') history.back();
     };
   }
 
   routes.new = async function () {
+    const pv = await previewNumber();
     await patientForm({
-      PID: await nextPID(), DT: today(), PName: '', PAGE: '', PSEX: '', PHONE: '', Dname: '',
+      PID: pv.pid, MonthlyNumber: pv.n, PeriodKey: pv.key, DT: today(), PName: '', PAGE: '', PSEX: '', PHONE: '', Dname: '',
       TestType: S.settings.testTypes[0] || 'MRI', Contrast: S.settings.contrasts[0] || 'Native', PRICE: '',
       Testeer: '', Notess: '', RTXT: '', PRINTDATE: '', PRINTTIME: '', NUSER: S.user.UserName, State: 'Pending',
     }, true);
@@ -766,184 +962,442 @@
     await patientForm(p, false);
   };
 
-  /* ================= Report Editor (WriteReport) ================= */
+  /* ================= Report Editor (WriteReport) — smart writing workspace ================= */
+  const LEVEL_AR = { error: 'خطأ', warning: 'تحذير', suggestion: 'اقتراح', info: 'معلومة', unverified: 'غير موجود في القاموس' };
+  const LEVEL_GROUP = { error: 'error', warning: 'warning', suggestion: 'suggestion', info: 'info', unverified: 'info' };
+  const SPELL_CODES = new Set(['spelling', 'spelling-ar', 'missing-space', 'learned-close', 'unknown']);
+  const FONTS = ['Times New Roman', 'Georgia', 'Arial', 'Calibri', 'Tahoma', 'Segoe UI', 'Cairo', 'Traditional Arabic'];
+  const SIZES = [['1', '10'], ['2', '13'], ['3', '16'], ['4', '18'], ['5', '24'], ['6', '32']];
+  const HL_OK = typeof Highlight !== 'undefined' && window.CSS && CSS.highlights;
+
+  function cleanPastedHtml(html) {
+    const doc = new DOMParser().parseFromString(`<div>${sanitize(html)}</div>`, 'text/html');
+    const root = doc.body.firstChild;
+    $$('*', root).forEach(n => {
+      const keep = { FONT: ['color'], A: [], SPAN: [], DIV: ['dir'], P: ['dir'] }[n.tagName] || [];
+      for (const a of Array.from(n.attributes)) if (!keep.includes(a.name)) n.removeAttribute(a.name);
+      if (/^(O:P|XML|META|TITLE)$/i.test(n.tagName)) n.remove();
+    });
+    return root.innerHTML.replace(/<!--[\s\S]*?-->/g, '');
+  }
+
   routes.write = async function (pid) {
     const p = await DB.get('patients', Number(pid));
     if (!p) { view().innerHTML = '<div class="card">المريض غير موجود</div>'; return; }
+    const st = S.settings;
+    const key = p.PeriodKey || Acct.periodKeyOf(p.DT);
+    const period = await Acct.getPeriod(key);
+    const closed = period && period.Status === 'Closed';
+    const readOnly = closed && st.allowReportsInClosedPeriod === false;
 
-    // Find prev/next patient from the same date for quick radiologist stepping
     const sameDay = (await DB.all('patients')).filter(x => x.DT === p.DT).sort((a, b) => a.PID - b.PID);
     const idx = sameDay.findIndex(x => x.PID === p.PID);
     const prevP = idx > 0 ? sameDay[idx - 1] : null;
     const nextP = idx >= 0 && idx < sameDay.length - 1 ? sameDay[idx + 1] : null;
-
     const tpls = S.settings.templates || [];
-    const splitOn = Store.get('rw.splitPreview') === '1';
+    const qKey = `Q-${p.PID}`;
+    const qh = (await DB.get('reportQualityHistory', qKey)) || { id: qKey, PID: p.PID, Dismissed: [], History: [] };
+    const dismissed = new Set(qh.Dismissed || []);
+    let sideTab = Store.get('rw.sideTab', 'assist');
+    const sideW = +Store.get('rw.sideW', '420');
 
     view().innerHTML = `
       <div class="page-head">
-        <h1>كتابة التقرير <span class="badge num">#${esc(p.PID)}</span></h1>
+        <h1>كتابة التقرير <span class="badge num" title="PID ${esc(p.PID)}">#${esc(p.MonthlyNumber ?? p.PID)}</span></h1>
         <div class="row">
-          ${prevP ? `<a class="btn small ghost" href="#write/${prevP.PID}" title="${esc(prevP.PName)}">← السابق</a>` : ''}
-          ${nextP ? `<a class="btn small ghost" href="#write/${nextP.PID}" title="${esc(nextP.PName)}">التالي →</a>` : ''}
-          <button class="btn small ${splitOn ? 'soft' : 'ghost'}" id="preview">${ICO.eye} معاينة A4 مباشرة</button>
+          ${prevP ? `<a class="btn small ghost" href="#write/${prevP.PID}" title="${esc(prevP.PName)}">→ السابق</a>` : ''}
+          ${nextP ? `<a class="btn small ghost" href="#write/${nextP.PID}" title="${esc(nextP.PName)}">التالي ←</a>` : ''}
+          <button class="btn small ghost" id="focus-btn" title="وضع الكتابة بملء الشاشة (Ctrl+Shift+F)">⛶ ملء الشاشة</button>
           <a class="btn small ghost" href="javascript:history.back()">رجوع</a>
         </div>
       </div>
+      ${closed ? `<div class="alert ${readOnly ? 'warn' : 'info'}">${ICO.lock}<div><b>شهر ${esc(Acct.periodName(key))} مغلق محاسبياً.</b>
+        ${readOnly ? ' التقرير للقراءة فقط حسب الاعدادات.' : ' يمكن اكمال نص التقرير، وكل تعديل يسجل في سجل التدقيق. البيانات المالية مقفلة.'}</div></div>` : ''}
 
-      <div class="pinfo-bar">
-        <div class="pinfo-item"><span>اسم المريض</span><strong>${esc(p.PName)}</strong></div>
-        <div class="pinfo-item"><span>العمر / الجنس</span><strong>${esc(p.PAGE || '-')} ${p.PSEX ? '· ' + esc(p.PSEX) : ''}</strong></div>
-        <div class="pinfo-item"><span>الطبيب</span><strong>${esc(p.Dname || '-')}</strong></div>
-        <div class="pinfo-item"><span>التاريخ</span><strong class="num">${fmtDate(p.DT)}</strong></div>
-        <div class="pinfo-item"><span>الفحص</span><strong><span class="exam-tag ${(p.TestType || '').toLowerCase()}">${esc(p.TestType)}</span> ${esc(contrastLabel(p.Contrast))}</strong></div>
-        ${p.Notess ? `<div class="pinfo-item"><span>الملاحظات</span><strong>${esc(p.Notess)}</strong></div>` : ''}
-        <div class="spacer"></div>
-        <div class="pinfo-item" style="align-items:flex-end">
-          <span id="status-pill" class="pill ${esc(p.State)}">${p.State === 'Completed' ? 'مكتمل' : 'بانتظار التقرير'}</span>
-          <small id="print-meta" class="muted" style="font-size:11px;margin-top:3px">${p.PRINTDATE ? `طبع ${fmtDate(p.PRINTDATE)} ${esc(p.PRINTTIME)}` : 'لم يطبع بعد'}</small>
-        </div>
+      <div class="mobile-tabs" id="m-tabs">
+        <button data-p="info">المريض</button><button data-p="editor" class="active">المحرر</button><button data-p="assist">المساعد</button><button data-p="preview">معاينة A4</button>
       </div>
 
-      <div class="card" style="padding:10px 14px;margin-bottom:12px">
-        <div class="row">
-          <select id="tpl" style="min-width:230px"><option value="">— ادراج قالب جاهز —</option>${tpls.map((t, i) => `<option value="${i}">${esc(t.name)}</option>`).join('')}</select>
-          <button class="btn small ghost" id="tpl-save">حفظ النص كقالب</button>
-          <span class="spacer"></span>
-          <input id="copy-pid" placeholder="نسخ من تسلسل مريض..." class="ltr num" style="width:185px;padding:6px 10px">
-          <button class="btn small ghost" id="copy-btn">نسخ التقرير</button>
-        </div>
+      <div class="ws3 layout-${esc(st.editorLayout || '3col')}" id="ws" style="--side-w:${sideW}px" data-mpanel="editor">
+        <aside class="ws-info panel-info">
+          <div class="pi-list">
+            <div><span>اسم المريض</span><b>${esc(p.PName)}</b></div>
+            <div><span>العمر / الجنس</span><b>${esc(p.PAGE || '-')} ${p.PSEX ? '· ' + esc(p.PSEX) : ''}</b></div>
+            <div><span>الطبيب المحول</span><b>${esc(p.Dname || '-')}</b></div>
+            <div><span>تاريخ الفحص</span><b class="num">${fmtDate(p.DT)}</b></div>
+            <div><span>الفحص</span><b><span class="exam-tag ${(p.TestType || '').toLowerCase()}">${esc(p.TestType)}</span> ${esc(contrastLabel(p.Contrast))}</b></div>
+            <div><span>الرقم الشهري / PID</span><b class="num">${esc(p.MonthlyNumber ?? '-')} / ${esc(p.PID)}</b></div>
+            ${p.Notess ? `<div><span>الملاحظات</span><b>${esc(p.Notess)}</b></div>` : ''}
+            <div><span>الحالة</span><b><span id="status-pill" class="pill ${esc(p.State)}">${p.State === 'Completed' ? 'مكتمل' : 'بانتظار التقرير'}</span></b></div>
+            <div><span>الطباعة</span><b id="print-meta" class="muted">${p.PRINTDATE ? `طبع ${fmtDate(p.PRINTDATE)} ${esc(p.PRINTTIME)}` : 'لم يطبع بعد'}</b></div>
+          </div>
+          <div class="pi-tools">
+            <label>القوالب الجاهزة</label>
+            <select id="tpl"><option value="">— ادراج قالب —</option>${tpls.map((t, i) => `<option value="${i}">${esc(t.name)}</option>`).join('')}</select>
+            <button class="btn small ghost" id="tpl-save" ${readOnly ? 'disabled' : ''}>حفظ النص كقالب</button>
+            <label>نسخ من تقرير مريض آخر</label>
+            <div class="row" style="flex-wrap:nowrap"><input id="copy-pid" placeholder="PID" class="ltr num" style="min-width:0;flex:1"><button class="btn small ghost" id="copy-btn" ${readOnly ? 'disabled' : ''}>نسخ</button></div>
+            <a class="btn small ghost" href="#edit/${p.PID}">تعديل بيانات المريض</a>
+            <button class="btn small ghost" id="receipt">${ICO.print} طباعة الوصل</button>
+          </div>
+        </aside>
+
+        <section class="ws-editor panel-editor">
+          <div class="editor-shell">
+            <div class="toolbar" id="tb">
+              <select id="ffont" title="نوع الخط">${FONTS.map(f => `<option ${f === st.editorFont ? 'selected' : ''} style="font-family:'${f}'">${f}</option>`).join('')}</select>
+              <select id="fsize" title="حجم الخط"><option value="">الحجم</option>${SIZES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
+              <span class="tb-sep"></span>
+              <button data-c="bold" title="عريض (Ctrl+B)"><b>B</b></button>
+              <button data-c="italic" title="مائل (Ctrl+I)"><i>I</i></button>
+              <button data-c="underline" title="تسطير (Ctrl+U)"><u>U</u></button>
+              <button class="swatch" data-c="foreColor" data-v="#0072BC" title="ازرق طبي" style="background:#0072BC"></button>
+              <button class="swatch" data-c="foreColor" data-v="#000000" title="اسود" style="background:#000000"></button>
+              <button class="swatch" data-c="foreColor" data-v="#C00000" title="احمر" style="background:#C00000"></button>
+              <input type="color" id="color" value="#0072bc" title="لون مخصص">
+              <span class="tb-sep"></span>
+              <button data-c="justifyLeft" title="محاذاة يسار">⇤</button>
+              <button data-c="justifyCenter" title="توسيط">≡</button>
+              <button data-c="justifyRight" title="محاذاة يمين">⇥</button>
+              <button data-c="justifyFull" title="ضبط">☰</button>
+              <button data-c="indent" title="زيادة المسافة البادئة">⇥|</button>
+              <button data-c="outdent" title="انقاص المسافة البادئة">|⇤</button>
+              <button data-c="insertUnorderedList" title="قائمة نقطية">•</button>
+              <button data-c="insertOrderedList" title="قائمة مرقمة">1.</button>
+              <span class="tb-sep"></span>
+              <button data-dir="ltr" title="فقرة من اليسار لليمين (انكليزي)">LTR</button>
+              <button data-dir="rtl" title="فقرة من اليمين لليسار (عربي)">RTL</button>
+              <span class="tb-sep"></span>
+              <button data-c="undo" title="تراجع (Ctrl+Z)">↶</button>
+              <button data-c="redo" title="اعادة (Ctrl+Y)">↷</button>
+              <button id="find-btn" title="بحث واستبدال (Ctrl+F / Ctrl+H)">🔍</button>
+              <button data-c="copy" title="نسخ">⧉</button>
+              <button id="paste-plain" title="لصق كنص عادي بدون تنسيق">📋</button>
+              <button data-c="removeFormat" title="ازالة التنسيق">⌫</button>
+            </div>
+            <div class="findbar hidden" id="findbar">
+              <input id="f-q" placeholder="بحث..." class="ltr">
+              <input id="f-r" placeholder="استبدال بـ..." class="ltr">
+              <label class="chk"><input type="checkbox" id="f-case"> حساسية الاحرف</label>
+              <button class="btn small ghost" id="f-prev">▲</button><button class="btn small ghost" id="f-next">▼</button>
+              <button class="btn small ghost" id="f-one">استبدال</button><button class="btn small ghost" id="f-all">استبدال الكل</button>
+              <span id="f-cnt" class="muted num"></span><button class="btn small ghost" id="f-close">✕</button>
+            </div>
+            <div id="ed" class="editor" contenteditable="${readOnly ? 'false' : 'true'}" spellcheck="${st.browserSpellcheck ? 'true' : 'false'}"
+              lang="${st.editorLang === 'ar' ? 'ar' : 'en'}" dir="${st.editorLang === 'ar' ? 'rtl' : 'ltr'}"
+              style="font-family:'${esc(st.editorFont)}';font-size:${+st.editorFontSize || 16}px"></div>
+            <div class="editor-statusbar">
+              <span id="dirty-ind" class="dirty-dot">محفوظ</span>
+              <span id="counts" class="num"></span>
+              <span id="qa-ind" class="qa-ind"></span>
+            </div>
+            <div class="actions" style="margin:0;padding:12px 14px;border-top:1px solid var(--border);background:var(--surface)">
+              <button class="btn" id="save" ${readOnly ? 'disabled' : ''}>${ICO.check} حفظ (Ctrl+S)</button>
+              <button class="btn green" id="saveprint">${ICO.print} ${readOnly ? 'طباعة التقرير' : 'حفظ وطباعة التقرير'}</button>
+              <button class="btn ghost" id="check-now">فحص التقرير</button>
+            </div>
+          </div>
+        </section>
+
+        <div class="ws-resizer" id="resizer" title="اسحب لتغيير العرض"></div>
+        <aside class="ws-side">
+          <div class="side-tabs" id="side-tabs">
+            <button data-t="assist" class="${sideTab === 'assist' ? 'active' : ''}">المساعد الذكي <span id="qa-badge" class="tab-count num"></span></button>
+            <button data-t="preview" class="${sideTab === 'preview' ? 'active' : ''}">معاينة A4</button>
+          </div>
+          <div class="side-body panel-assist ${sideTab === 'assist' ? '' : 'hidden'}" id="side-assist">
+            <div class="qa-summary" id="qa-summary"></div>
+            <div class="row" style="margin:8px 0">
+              <button class="btn small ghost" id="fix-spaces" ${readOnly ? 'disabled' : ''}>اصلاح كل المسافات</button>
+              <label class="chk"><input type="checkbox" id="show-unv" ${Store.get('rw.showUnv') === '1' ? 'checked' : ''}> اظهار الكلمات غير الموجودة في القاموس</label>
+            </div>
+            <div id="qa-list" class="qa-list"></div>
+            <p class="muted tiny" id="spell-state"></p>
+          </div>
+          <div class="side-body panel-preview ${sideTab === 'preview' ? '' : 'hidden'}" id="side-preview"><div id="pv"></div></div>
+        </aside>
       </div>
-
-      <div class="editor-workspace ${splitOn ? 'split' : ''}" id="ed-ws">
-        <div class="editor-shell">
-          <div class="toolbar" id="tb">
-            <button data-c="bold" title="عريض (Ctrl+B)"><b>B</b></button>
-            <button data-c="italic" title="مائل (Ctrl+I)"><i>I</i></button>
-            <button data-c="underline" title="تسطير (Ctrl+U)"><u>U</u></button>
-            <span class="tb-sep"></span>
-            <button class="swatch" data-c="foreColor" data-v="#0072BC" title="ازرق طبي" style="background:#0072BC"></button>
-            <button class="swatch" data-c="foreColor" data-v="#000000" title="اسود" style="background:#000000"></button>
-            <button class="swatch" data-c="foreColor" data-v="#C00000" title="احمر" style="background:#C00000"></button>
-            <input type="color" id="color" value="#0072bc" title="لون مخصص">
-            <select id="fsize" title="حجم الخط">
-              <option value="">حجم الخط</option>
-              <option value="2">صغير</option>
-              <option value="3">عادي</option>
-              <option value="4">متوسط</option>
-              <option value="5">كبير</option>
-              <option value="6">كبير جدا</option>
-            </select>
-            <span class="tb-sep"></span>
-            <button data-c="insertUnorderedList" title="قائمة نقطية">• —</button>
-            <button data-c="insertOrderedList" title="قائمة مرقمة">1.</button>
-            <button data-c="justifyLeft" title="محاذاة يسار">⇤</button>
-            <button data-c="justifyCenter" title="توسيط">≡</button>
-            <button data-c="justifyRight" title="محاذاة يمين">⇥</button>
-            <span class="tb-sep"></span>
-            <button data-c="removeFormat" title="ازالة التنسيق">⌫</button>
-            <button data-c="undo" title="تراجع">↶</button>
-            <button data-c="redo" title="اعادة">↷</button>
-          </div>
-          <div id="ed" class="editor" contenteditable="true" spellcheck="true" lang="en"></div>
-          <div class="editor-statusbar">
-            <span id="dirty-ind" class="dirty-dot">محفوظ</span>
-            <span id="word-cnt" class="num">0 كلمة</span>
-          </div>
-          <div class="actions" style="margin:0;padding:12px 14px;border-top:1px solid var(--border);background:var(--surface)">
-            <button class="btn" id="save">${ICO.check} حفظ (Ctrl+S)</button>
-            <button class="btn green" id="saveprint">${ICO.print} حفظ وطباعة التقرير</button>
-            <a class="btn ghost" href="#edit/${p.PID}">تعديل المريض</a>
-            <button class="btn ghost" id="receipt">طباعة الوصل</button>
-          </div>
-        </div>
-
-        <div class="preview-pane ${splitOn ? '' : 'hidden'}" id="pv-pane">
-          <div class="preview-pane-head">
-            <span>معاينة الطباعة الحية (A4)</span>
-            <span class="muted">تحديث تلقائي</span>
-          </div>
-          <div id="pv"></div>
-        </div>
-      </div>`;
+      <div id="sp-menu" class="sp-menu hidden" role="menu"></div>`;
 
     const ed = $('#ed');
     ed.innerHTML = sanitize(p.RTXT || '');
-    try { document.execCommand('styleWithCSS', false, false); } catch (e) { /* ignore */ }
+    try { document.execCommand('styleWithCSS', false, false); document.execCommand('defaultParagraphSeparator', false, 'div'); } catch (e) { /* ignore */ }
 
-    let dirty = false;
+    let dirty = false, saving = false, lastSavedAt = null, findings = [], analysisTimer = null, previewTimer = null;
+    let baseRec = p;          // record as last loaded/saved (for learning diff + conflict rev)
     S.dirtyGuard = () => dirty;
 
-    const updateStatus = () => {
-      const txt = plainText(ed.innerHTML);
-      const words = txt ? txt.split(/\s+/).length : 0;
-      $('#word-cnt').textContent = `${words} كلمة`;
-      const ind = $('#dirty-ind');
-      ind.textContent = dirty ? 'تغييرات غير محفوظة' : 'محفوظ';
-      ind.className = 'dirty-dot' + (dirty ? ' unsaved' : '');
-      if (!$('#pv-pane').classList.contains('hidden')) {
-        $('#pv').innerHTML = `<div class="sheet">${reportHTML({ ...p, RTXT: sanitize(ed.innerHTML) })}</div>`;
+    /* ---------- direction: every block gets dir=auto unless set explicitly ---------- */
+    const normalizeBlocks = () => {
+      for (const n of Array.from(ed.childNodes)) {
+        if (n.nodeType === 3 && n.nodeValue.trim()) { const d = document.createElement('div'); d.setAttribute('dir', 'auto'); ed.insertBefore(d, n); d.appendChild(n); }
+        else if (n.nodeType === 1 && /^(DIV|P|UL|OL|H\d|BLOCKQUOTE)$/.test(n.tagName) && !n.hasAttribute('dir')) n.setAttribute('dir', 'auto');
       }
     };
-
-    const updateToolbarState = () => {
-      ['bold', 'italic', 'underline', 'insertUnorderedList', 'insertOrderedList'].forEach(cmd => {
-        const b = $(`button[data-c="${cmd}"]`, $('#tb'));
-        if (b) {
-          try { b.classList.toggle('active', document.queryCommandState(cmd)); } catch (e) { /* ignore */ }
-        }
-      });
+    const currentBlock = () => {
+      const sel = getSelection(); if (!sel.rangeCount) return null;
+      let n = sel.getRangeAt(0).startContainer;
+      while (n && n !== ed && !(n.nodeType === 1 && /^(DIV|P|LI|H\d|BLOCKQUOTE)$/.test(n.tagName) && n.parentNode === ed)) n = n.parentNode;
+      return n && n !== ed ? n : null;
     };
 
-    ed.addEventListener('input', () => { dirty = true; updateStatus(); });
+    /* ---------- status ---------- */
+    const updateStatus = () => {
+      const stt = RW_Spell.textStats(RW_Spell.buildTextMap(ed).text);
+      $('#counts').textContent = `${stt.words} كلمة · ${stt.chars} حرف · ${stt.paragraphs} فقرة`;
+      const ind = $('#dirty-ind');
+      ind.textContent = saving ? 'جاري الحفظ…' : dirty ? 'تغييرات غير محفوظة' : (lastSavedAt ? `محفوظ ${lastSavedAt}` : 'محفوظ');
+      ind.className = 'dirty-dot' + (dirty ? ' unsaved' : '');
+    };
+    const renderPreview = () => {
+      if ($('#side-preview').classList.contains('hidden') && $('#ws').dataset.mpanel !== 'preview') return;
+      $('#pv').innerHTML = `<div class="sheet">${reportHTML({ ...p, RTXT: sanitize(ed.innerHTML) })}</div>`;
+      // render at true A4 width (same layout as the printout) and scale it to fit the panel
+      const sheet = $('#pv .sheet'); const avail = $('#pv').clientWidth;
+      if (sheet && avail) { sheet.style.zoom = 1; sheet.style.zoom = Math.min(1, (avail - 2) / sheet.offsetWidth).toFixed(3); }
+    };
+
+    /* ---------- analysis & highlights ---------- */
+    const visible = f => !dismissed.has(f.key) && (f.level !== 'unverified' || $('#show-unv').checked);
+    const analyse = () => {
+      const map = RW_Spell.buildTextMap(ed);
+      const res = Spell.analyze(map.text, { spelling: st.spellcheck !== false && S.spellReady, minWords: +st.minReportWords || 15 });
+      findings = res.findings.filter(visible).map(f => ({ ...f, range: f.end > f.start ? map.toRange(f.start, f.end) : null }));
+      if (HL_OK) {
+        const groups = { 'rw-err': [], 'rw-warn': [], 'rw-unv': [], 'rw-style': [] };
+        findings.forEach(f => {
+          if (!f.range) return;
+          const g = f.level === 'error' ? 'rw-err' : f.level === 'warning' ? 'rw-warn' : f.level === 'unverified' ? 'rw-unv' : 'rw-style';
+          groups[g].push(f.range);
+        });
+        for (const [k, rs] of Object.entries(groups)) CSS.highlights.set(k, new Highlight(...rs));
+      }
+      renderAssistant();
+      return findings;
+    };
+    const scheduleAnalysis = () => { clearTimeout(analysisTimer); analysisTimer = setTimeout(analyse, 450); };
+    const counts = () => { const c = { error: 0, warning: 0, suggestion: 0, info: 0 }; findings.forEach(f => { c[LEVEL_GROUP[f.level]]++; }); return c; };
+
+    const renderAssistant = () => {
+      const c = counts();
+      $('#qa-badge').textContent = c.error + c.warning || '';
+      $('#qa-summary').innerHTML = ['error', 'warning', 'suggestion', 'info'].map(l => `<div class="qa-chip ${l}"><b class="num">${c[l]}</b><span>${{ error: 'اخطاء', warning: 'تحذيرات', suggestion: 'اقتراحات', info: 'معلومات' }[l]}</span></div>`).join('');
+      const ready = !c.error && !c.warning;
+      $('#qa-ind').innerHTML = ready ? '<span class="ok-txt">✓ جاهز للطباعة</span>' : `<span class="warn-txt">⚠ ${c.error} خطأ · ${c.warning} تحذير</span>`;
+      $('#spell-state').textContent = S.spellReady ? `القاموس: ${Spell.general.size.toLocaleString()} كلمة عامة + ${Spell.medical.size.toLocaleString()} مصطلح طبي + ${Spell.approved.size} معتمدة${HL_OK ? '' : ' — المتصفح لا يدعم التظليل داخل النص، استخدم القائمة'}` : 'جاري تحميل القاموس…';
+      const list = findings.slice(0, 200);
+      $('#qa-list').innerHTML = list.length ? list.map((f, i) => `
+        <div class="qa-item ${f.level}" data-i="${i}">
+          <div class="qa-head"><span class="qa-lvl ${f.level}">${LEVEL_AR[f.level]}</span> <b class="ltr-inline">${esc(f.text || '')}</b></div>
+          <div class="qa-msg">${esc(f.message)}</div>
+          <div class="qa-actions">
+            ${(f.suggestions || []).slice(0, 4).map((sg, j) => `<button class="btn tiny soft" data-act="sug" data-j="${j}" ${readOnly ? 'disabled' : ''}>${esc(sg)}</button>`).join('')}
+            ${f.fix ? `<button class="btn tiny soft" data-act="fix" ${readOnly ? 'disabled' : ''}>اصلاح</button>` : ''}
+            ${f.range ? '<button class="btn tiny ghost" data-act="go">انتقال</button>' : ''}
+            ${SPELL_CODES.has(f.code) && !RW_Spell.isArabic(f.text) || f.code === 'spelling-ar' ? '<button class="btn tiny ghost" data-act="add">اضافة للقاموس</button>' : ''}
+            <button class="btn tiny ghost" data-act="dismiss">تجاهل</button>
+          </div>
+        </div>`).join('') : `<div class="empty-state small">${ICO.check}<p>${S.spellReady ? 'لا توجد ملاحظات' : 'جاري التحميل…'}</p></div>`;
+    };
+
+    /* ---------- applying corrections (always via user click; undoable) ---------- */
+    const selectRange = r => { const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); };
+    const replaceRange = (r, text) => {
+      ed.focus(); selectRange(r);
+      if (text === '') document.execCommand('delete'); else document.execCommand('insertText', false, text);
+      dirty = true;
+    };
+    const freshFinding = f => {
+      if (f.range && f.range.toString() === (f.text || '') && ed.contains(f.range.startContainer)) return f;
+      const again = analyse(); return again.find(x => x.key === f.key && x.code === f.code) || null;
+    };
+    const applySuggestion = async (f, sug) => {
+      f = freshFinding(f); if (!f || !f.range) return;
+      replaceRange(f.range, sug);
+      if (SPELL_CODES.has(f.code) && f.text) {
+        Dict.recordCorrection(f.text, sug, S.user.UserName).catch(() => {});
+        Spell.corrections.set(RW_Spell.normalizeWord(f.text), RW_Spell.normalizeWord(sug)); Spell.invalidate();
+      }
+      afterEdit(); analyse();
+    };
+    const applyFix = f => {
+      f = freshFinding(f); if (!f || !f.fix) return;
+      const map = RW_Spell.buildTextMap(ed);
+      const r = map.toRange(f.fix.start, f.fix.end); if (!r) return;
+      replaceRange(r, f.fix.replacement); afterEdit(); analyse();
+    };
+    const dismiss = async f => {
+      dismissed.add(f.key);
+      qh.Dismissed = [...dismissed];
+      await DB.put('reportQualityHistory', qh).catch(() => {});
+      analyse();
+    };
+    const addToDictionary = async (f, asMedical) => {
+      if (asMedical && isAdmin()) await Dict.addWord({ word: f.text, category: 'medical', approved: true, source: 'editor', user: S.user.UserName });
+      else await Dict.addUserWord(S.user.UserName, f.text);
+      await reloadDictionary();
+      toast(`تمت اضافة "${f.text}" ${asMedical ? 'كمصطلح معتمد' : 'الى قاموسك'}`);
+      analyse();
+    };
+
+    $('#qa-list').addEventListener('click', e => {
+      const b = e.target.closest('button[data-act]'); if (!b) return;
+      const f = findings[+b.closest('.qa-item').dataset.i]; if (!f) return;
+      const act = b.dataset.act;
+      if (act === 'sug') applySuggestion(f, f.suggestions[+b.dataset.j]);
+      else if (act === 'fix') applyFix(f);
+      else if (act === 'dismiss') dismiss(f);
+      else if (act === 'add') addToDictionary(f, false);
+      else if (act === 'go' && f.range) { const ff = freshFinding(f); if (ff && ff.range) { ed.focus(); selectRange(ff.range); (ff.range.startContainer.parentElement || ed).scrollIntoView({ block: 'center', behavior: 'smooth' }); } }
+    });
+    $('#show-unv').onchange = e => { Store.set('rw.showUnv', e.target.checked ? '1' : '0'); analyse(); };
+    $('#fix-spaces').onclick = () => {
+      const fs = analyse().filter(f => f.fix && ['extra-space', 'space-before-punct'].includes(f.code)).sort((a, b) => b.fix.start - a.fix.start);
+      if (!fs.length) return toast('لا توجد مسافات زائدة', 'info');
+      for (const f of fs) { const r = RW_Spell.buildTextMap(ed).toRange(f.fix.start, f.fix.end); if (r) replaceRange(r, f.fix.replacement); }
+      afterEdit(); analyse(); toast(`تم اصلاح ${fs.length} موضع`);
+    };
+    $('#check-now').onclick = () => { analyse(); setSide('assist'); };
+
+    /* ---------- right-click / Ctrl+. correction menu ---------- */
+    const menu = $('#sp-menu');
+    const hideMenu = () => menu.classList.add('hidden');
+    const findingAt = (node, offset) => findings.find(f => f.range && (() => { try { return f.range.isPointInRange(node, offset); } catch (e) { return false; } })());
+    const openMenu = (f, x, y) => {
+      menu.innerHTML = `<div class="sp-title">${esc(LEVEL_AR[f.level])}: <b>${esc(f.text)}</b></div>
+        ${(f.suggestions || []).slice(0, 6).map((sg, j) => `<button data-m="sug" data-j="${j}"><b>${esc(sg)}</b></button>`).join('') || '<div class="muted tiny" style="padding:4px 10px">لا توجد اقتراحات</div>'}
+        ${f.fix ? '<button data-m="fix">تطبيق الاصلاح المقترح</button>' : ''}
+        <hr>
+        <button data-m="dismiss">تجاهل في هذا التقرير</button>
+        ${SPELL_CODES.has(f.code) ? '<button data-m="user">اضافة الى قاموسي</button>' : ''}
+        ${SPELL_CODES.has(f.code) && isAdmin() ? '<button data-m="medical">اضافة كمصطلح طبي معتمد</button>' : ''}`;
+      menu.classList.remove('hidden');
+      const w = menu.offsetWidth, h = menu.offsetHeight;
+      menu.style.left = Math.min(x, innerWidth - w - 8) + 'px'; menu.style.top = Math.min(y, innerHeight - h - 8) + 'px';
+      menu.onclick = e => {
+        const b = e.target.closest('button[data-m]'); if (!b) return; hideMenu();
+        const m = b.dataset.m;
+        if (m === 'sug') applySuggestion(f, f.suggestions[+b.dataset.j]);
+        else if (m === 'fix') applyFix(f); else if (m === 'dismiss') dismiss(f);
+        else if (m === 'user') addToDictionary(f, false); else if (m === 'medical') addToDictionary(f, true);
+      };
+    };
+    const caretAt = (x, y) => {
+      if (document.caretRangeFromPoint) { const r = document.caretRangeFromPoint(x, y); return r && { node: r.startContainer, offset: r.startOffset }; }
+      if (document.caretPositionFromPoint) { const c = document.caretPositionFromPoint(x, y); return c && { node: c.offsetNode, offset: c.offset }; }
+      return null;
+    };
+    ed.addEventListener('contextmenu', e => {
+      if (readOnly) return;
+      const c = caretAt(e.clientX, e.clientY); if (!c) return;
+      const f = findingAt(c.node, c.offset);
+      if (f) { e.preventDefault(); openMenu(f, e.clientX, e.clientY); }
+    });
+    document.addEventListener('mousedown', function closeMenu(e) {
+      if (!document.body.contains(menu)) { document.removeEventListener('mousedown', closeMenu); return; }
+      if (!menu.contains(e.target)) hideMenu();
+    });
+
+    /* ---------- toolbar ---------- */
+    const afterEdit = () => { dirty = true; normalizeBlocks(); updateStatus(); scheduleAnalysis(); clearTimeout(previewTimer); previewTimer = setTimeout(renderPreview, 350); };
+    const updateToolbarState = () => {
+      ['bold', 'italic', 'underline', 'insertUnorderedList', 'insertOrderedList', 'justifyLeft', 'justifyCenter', 'justifyRight', 'justifyFull'].forEach(cmd => {
+        const b = $(`button[data-c="${cmd}"]`, $('#tb'));
+        if (b) { try { b.classList.toggle('active', document.queryCommandState(cmd)); } catch (e) { /* ignore */ } }
+      });
+      const blk = currentBlock(); const d = blk && blk.getAttribute('dir');
+      $$('button[data-dir]', $('#tb')).forEach(b => b.classList.toggle('active', !!blk && (d === b.dataset.dir || (d === 'auto' && getComputedStyle(blk).direction === b.dataset.dir))));
+    };
+    ed.addEventListener('input', afterEdit);
     ed.addEventListener('keyup', updateToolbarState);
     ed.addEventListener('mouseup', updateToolbarState);
-
-    $('#preview').onclick = () => {
-      const ws = $('#ed-ws');
-      const pane = $('#pv-pane');
-      const on = pane.classList.toggle('hidden') === false;
-      ws.classList.toggle('split', on);
-      $('#preview').className = 'btn small ' + (on ? 'soft' : 'ghost');
-      Store.set('rw.splitPreview', on ? '1' : '0');
-      if (on) updateStatus();
+    ed.addEventListener('paste', e => {
+      if (readOnly) return;
+      const cd = e.clipboardData; if (!cd) return;
+      e.preventDefault();
+      const html = cd.getData('text/html');
+      if (html && !pastePlainNext) document.execCommand('insertHTML', false, cleanPastedHtml(html));
+      else document.execCommand('insertText', false, cd.getData('text/plain'));
+      pastePlainNext = false; afterEdit();
+    });
+    let pastePlainNext = false;
+    $('#paste-plain').onclick = async () => {
+      try { const t = await navigator.clipboard.readText(); ed.focus(); document.execCommand('insertText', false, t); afterEdit(); }
+      catch (e) { pastePlainNext = true; toast('اضغط Ctrl+V الان للصق كنص عادي', 'info'); ed.focus(); }
     };
-
     $('#tb').addEventListener('mousedown', e => { if (e.target.closest('button')) e.preventDefault(); });
     $('#tb').addEventListener('click', e => {
-      const b = e.target.closest('button[data-c]'); if (!b) return;
-      document.execCommand(b.dataset.c, false, b.dataset.v || null);
-      ed.focus(); dirty = true; updateStatus(); updateToolbarState();
-    });
-    $('#color').onchange = e => { ed.focus(); document.execCommand('foreColor', false, e.target.value); dirty = true; updateStatus(); };
-    $('#fsize').onchange = e => { if (e.target.value) { ed.focus(); document.execCommand('fontSize', false, e.target.value); } e.target.value = ''; dirty = true; updateStatus(); };
-
-    $('#tpl').onchange = async e => {
-      const t = tpls[e.target.value]; e.target.value = ''; if (!t) return;
-      if (hasText(ed.innerHTML)) {
-        const res = await showModal({
-          title: 'ادراج القالب',
-          message: `هل تريد استبدال النص الحالي بقالب "${t.name}" ام اضافته في النهاية؟`,
-          confirmText: 'استبدال النص',
-          extraText: 'اضافة في النهاية',
-          cancelText: 'الغاء',
-        });
-        if (!res) return;
-        if (res === 'extra') ed.innerHTML += t.html;
-        else ed.innerHTML = t.html;
-      } else {
-        ed.innerHTML = t.html;
+      if (readOnly) return;
+      const d = e.target.closest('button[data-dir]');
+      if (d) {
+        let blk = currentBlock();
+        if (!blk) { document.execCommand('formatBlock', false, 'div'); blk = currentBlock(); }
+        if (blk) { blk.setAttribute('dir', d.dataset.dir); blk.style.textAlign = d.dataset.dir === 'rtl' ? 'right' : 'left'; afterEdit(); updateToolbarState(); }
+        return;
       }
-      dirty = true; updateStatus(); ed.focus();
-    };
+      const b = e.target.closest('button[data-c]'); if (!b) return;
+      ed.focus();
+      document.execCommand(b.dataset.c, false, b.dataset.v || null);
+      if (b.dataset.c !== 'copy') afterEdit();
+      updateToolbarState();
+    });
+    $('#color').onchange = e => { ed.focus(); document.execCommand('foreColor', false, e.target.value); afterEdit(); };
+    $('#fsize').onchange = e => { if (e.target.value) { ed.focus(); document.execCommand('fontSize', false, e.target.value); afterEdit(); } e.target.value = ''; };
+    $('#ffont').onchange = e => { ed.focus(); const sel = getSelection(); if (sel.rangeCount && !sel.isCollapsed) { document.execCommand('fontName', false, e.target.value); afterEdit(); } else { ed.style.fontFamily = `'${e.target.value}'`; } };
 
+    /* ---------- find & replace ---------- */
+    let matches = [], cur = -1;
+    const findAll = () => {
+      const q = $('#f-q').value; matches = []; cur = -1;
+      if (HL_OK) { CSS.highlights.delete('rw-find'); CSS.highlights.delete('rw-find-cur'); }
+      if (!q) { $('#f-cnt').textContent = ''; return; }
+      const map = RW_Spell.buildTextMap(ed);
+      const cs = $('#f-case').checked;
+      const hay = cs ? map.text : map.text.toLowerCase(), needle = cs ? q : q.toLowerCase();
+      let i = hay.indexOf(needle);
+      while (i >= 0) { const r = map.toRange(i, i + q.length); if (r) matches.push(r); i = hay.indexOf(needle, i + Math.max(1, needle.length)); }
+      if (HL_OK && matches.length) CSS.highlights.set('rw-find', new Highlight(...matches));
+      $('#f-cnt').textContent = matches.length ? `${matches.length} نتيجة` : 'لا توجد نتائج';
+    };
+    const showMatch = d => {
+      if (!matches.length) return;
+      cur = (cur + d + matches.length) % matches.length;
+      const r = matches[cur];
+      if (HL_OK) CSS.highlights.set('rw-find-cur', new Highlight(r));
+      (r.startContainer.parentElement || ed).scrollIntoView({ block: 'center', behavior: 'smooth' });
+      selectRange(r);
+      $('#f-cnt').textContent = `${cur + 1} / ${matches.length}`;
+    };
+    const openFind = withReplace => { $('#findbar').classList.remove('hidden'); $('#findbar').classList.toggle('with-replace', !!withReplace); const sel = getSelection().toString(); if (sel && sel.length < 60) $('#f-q').value = sel; $('#f-q').focus(); findAll(); };
+    $('#find-btn').onclick = () => openFind(true);
+    $('#f-q').oninput = findAll; $('#f-case').onchange = findAll;
+    $('#f-q').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); showMatch(e.shiftKey ? -1 : 1); } };
+    $('#f-next').onclick = () => showMatch(1); $('#f-prev').onclick = () => showMatch(-1);
+    $('#f-one').onclick = () => { if (readOnly || !matches.length) return; if (cur < 0) showMatch(1); replaceRange(matches[cur], $('#f-r').value); afterEdit(); findAll(); if (matches.length) showMatch(1); };
+    $('#f-all').onclick = () => {
+      if (readOnly || !matches.length) return;
+      const n = matches.length; const rep = $('#f-r').value;
+      for (const r of matches.slice().reverse()) replaceRange(r, rep);
+      afterEdit(); findAll(); toast(`تم استبدال ${n} موضع`);
+    };
+    const closeFind = () => { $('#findbar').classList.add('hidden'); if (HL_OK) { CSS.highlights.delete('rw-find'); CSS.highlights.delete('rw-find-cur'); } ed.focus(); };
+    $('#f-close').onclick = closeFind;
+
+    /* ---------- templates / copy ---------- */
+    $('#tpl').onchange = async e => {
+      const t = tpls[e.target.value]; e.target.value = ''; if (!t || readOnly) return;
+      if (hasText(ed.innerHTML)) {
+        const res = await showModal({ title: 'ادراج القالب', message: `هل تريد استبدال النص الحالي بقالب "${t.name}" ام اضافته في النهاية؟`, confirmText: 'استبدال النص', extraText: 'اضافة في النهاية', cancelText: 'الغاء' });
+        if (!res) return;
+        ed.focus(); const r = document.createRange();
+        if (res === 'extra') { r.selectNodeContents(ed); r.collapse(false); } else r.selectNodeContents(ed);
+        selectRange(r); document.execCommand('insertHTML', false, t.html); // undoable
+      } else { ed.focus(); const r = document.createRange(); r.selectNodeContents(ed); selectRange(r); document.execCommand('insertHTML', false, t.html); }
+      afterEdit();
+    };
     $('#tpl-save').onclick = async () => {
       if (!hasText(ed.innerHTML)) return toast('لا يوجد نص لحفظه كقالب', 'err');
-      const name = await showModal({
-        title: 'حفظ النص كقالب جديد',
-        input: { label: 'اسم القالب', placeholder: 'مثال: KNEE MRI - normal' },
-        confirmText: 'حفظ القالب',
-      });
+      const name = await showModal({ title: 'حفظ النص كقالب جديد', input: { label: 'اسم القالب', placeholder: 'مثال: KNEE MRI - normal' }, confirmText: 'حفظ القالب' });
       if (!name || !name.trim()) return;
       const list = [...(S.settings.templates || []), { name: name.trim(), html: sanitize(ed.innerHTML) }];
       await saveSetting('templates', list);
@@ -951,58 +1405,151 @@
       $('#tpl').insertAdjacentHTML('beforeend', `<option value="${list.length - 1}">${esc(name.trim())}</option>`);
       toast('تم حفظ القالب بنجاح');
     };
-
     $('#copy-btn').onclick = async () => {
       const src = await DB.get('patients', Number($('#copy-pid').value.trim()));
       if (!src || !hasText(src.RTXT)) return toast('لا يوجد تقرير لهذا التسلسل', 'err');
       if (hasText(ed.innerHTML)) {
-        const ok = await showModal({
-          title: 'استبدال النص الحالي',
-          message: `سيتم استبدال النص الحالي بتقرير المريض "${src.PName}" (${src.PID}).`,
-          confirmText: 'استبدال',
-          danger: true,
-        });
+        const ok = await showModal({ title: 'استبدال النص الحالي', message: `سيتم استبدال النص الحالي بتقرير المريض "${src.PName}" (${src.PID}).`, confirmText: 'استبدال', danger: true });
         if (!ok) return;
       }
-      ed.innerHTML = sanitize(src.RTXT); dirty = true; updateStatus();
+      ed.focus(); const r = document.createRange(); r.selectNodeContents(ed); selectRange(r);
+      document.execCommand('insertHTML', false, sanitize(src.RTXT)); afterEdit();
       toast('تم نسخ التقرير');
     };
 
-    const save = async (printing) => {
-      const rec = await DB.get('patients', p.PID) || p;
-      rec.RTXT = sanitize(ed.innerHTML);
-      rec.State = hasText(rec.RTXT) ? 'Completed' : 'Pending';
-      if (printing) { rec.PRINTDATE = today(); rec.PRINTTIME = nowTime(); }
-      await DB.put('patients', rec);
-      dirty = false;
-      updateStatus();
-      const sp = $('#status-pill');
-      sp.className = 'pill ' + rec.State;
-      sp.textContent = rec.State === 'Completed' ? 'مكتمل' : 'بانتظار التقرير';
-      if (rec.PRINTDATE) $('#print-meta').textContent = `طبع ${fmtDate(rec.PRINTDATE)} ${rec.PRINTTIME}`;
-      await refreshNavBadge();
-      toast('تم حفظ التقرير بنجاح');
-      return rec;
+    /* ---------- saving (manual + automatic) ---------- */
+    const save = async (printing, { auto = false } = {}) => {
+      if (readOnly) return baseRec;
+      if (saving) return null;
+      saving = true; updateStatus();
+      try {
+        const latest = await DB.get('patients', p.PID) || p;
+        if ((latest._rev || 0) > (baseRec._rev || 0)) throw Object.assign(new Error('conflict'), { code: 'conflict', latest });
+        const rec = { ...latest };
+        rec.RTXT = sanitize(ed.innerHTML);
+        rec.State = hasText(rec.RTXT) ? 'Completed' : 'Pending';
+        if (printing) { rec.PRINTDATE = today(); rec.PRINTTIME = nowTime(); }
+        const info = await Acct.checkEdit(latest, rec, { reportOnly: true });
+        if (!info.changed.length && !printing) { dirty = false; return latest; }
+        rec.UpdatedBy = S.user.UserName;
+        await DB.put('patients', rec);
+        await Acct.logEdit(latest, rec, S.user.UserName, info);
+        Dict.learnOnSave(baseRec.RTXT, rec.RTXT).catch(() => {});
+        baseRec = rec;
+        dirty = false; lastSavedAt = nowTime().slice(0, 5) + (auto ? ' (تلقائي)' : '');
+        const sp = $('#status-pill'); sp.className = 'pill ' + rec.State; sp.textContent = rec.State === 'Completed' ? 'مكتمل' : 'بانتظار التقرير';
+        if (rec.PRINTDATE) $('#print-meta').textContent = `طبع ${fmtDate(rec.PRINTDATE)} ${rec.PRINTTIME}`;
+        if (!auto) {
+          const c = counts();
+          qh.History = [...(qh.History || []).slice(-19), { at: new Date().toISOString(), user: S.user.UserName, ...c, printed: !!printing }];
+          DB.put('reportQualityHistory', qh).catch(() => {});
+          await refreshNavBadge();
+          toast('تم حفظ التقرير بنجاح');
+        }
+        return rec;
+      } catch (e) {
+        if (e.code === 'conflict') {
+          const latest = e.latest || await DB.get('patients', p.PID);
+          const res = await showModal({ title: 'تعارض في الحفظ', message: `تم حفظ نسخة احدث من هذا التقرير من جهاز او نافذة اخرى${latest && latest.UpdatedBy ? ` (بواسطة ${latest.UpdatedBy})` : ''}. ماذا تريد؟`,
+            confirmText: 'الاحتفاظ بنسختي وحفظها', extraText: 'تحميل النسخة الاحدث', cancelText: 'الغاء', danger: true });
+          if (res === 'extra') { dirty = false; S.dirtyGuard = null; render(); }
+          else if (res) { baseRec = latest; saving = false; return save(printing, { auto }); }
+        } else toast(errMsg(e), 'err');
+        return null;
+      } finally { saving = false; updateStatus(); }
     };
+    const autosaveSec = Math.max(0, +st.autosaveSec || 0);
+    const autoTimer = autosaveSec && !readOnly ? setInterval(() => { if (!document.body.contains(ed)) return clearInterval(autoTimer); if (dirty && !saving) save(false, { auto: true }); }, autosaveSec * 1000) : null;
 
+    const finalReview = async () => {
+      if (st.qualityBeforePrint === false) return true;
+      analyse();
+      const c = counts();
+      if (!c.error && !c.warning) return true;
+      const res = await showModal({ title: 'المراجعة النهائية قبل الطباعة', message: `يوجد ${c.error} خطأ و ${c.warning} تحذير غير محلول في التقرير. لن يتم تعديل اي شيء تلقائياً.`,
+        confirmText: 'طباعة على اي حال', extraText: 'مراجعة الملاحظات', cancelText: 'الغاء' });
+      if (res === 'extra') { setSide('assist'); return false; }
+      return res === true;
+    };
     $('#save').onclick = () => save(false);
-    $('#saveprint').onclick = async () => printReport(await save(true));
-    $('#receipt').onclick = () => printReceipt(p);
+    $('#saveprint').onclick = async () => {
+      if (!(await finalReview())) return;
+      const rec = readOnly ? await markPrinted(p.PID) : await save(true);
+      if (rec) printReport(rec);
+    };
+    $('#receipt').onclick = () => printReceipt(baseRec);
 
-    ed.addEventListener('keydown', e => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(false); }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') { e.preventDefault(); save(true).then(printReport); }
+    /* ---------- layout: side tabs, resizer, mobile panels, focus mode ---------- */
+    const setSide = t => {
+      sideTab = t; Store.set('rw.sideTab', t);
+      $$('#side-tabs button').forEach(b => b.classList.toggle('active', b.dataset.t === t));
+      $('#side-assist').classList.toggle('hidden', t !== 'assist'); $('#side-preview').classList.toggle('hidden', t !== 'preview');
+      if (innerWidth <= 1100) setMobile(t);
+      if (t === 'preview') renderPreview();
+    };
+    const setMobile = t => {
+      $('#ws').dataset.mpanel = t;
+      $$('#m-tabs button').forEach(b => b.classList.toggle('active', b.dataset.p === t));
+      if (t === 'preview') renderPreview();
+    };
+    $('#side-tabs').onclick = e => { const b = e.target.closest('button[data-t]'); if (b) setSide(b.dataset.t); };
+    $('#m-tabs').onclick = e => { const b = e.target.closest('button[data-p]'); if (!b) return; setMobile(b.dataset.p); if (b.dataset.p === 'assist' || b.dataset.p === 'preview') setSide(b.dataset.p); };
+    const rz = $('#resizer');
+    rz.addEventListener('pointerdown', e => {
+      e.preventDefault(); rz.setPointerCapture(e.pointerId);
+      const ws = $('#ws'); const startX = e.clientX; const startW = parseInt(getComputedStyle(ws).getPropertyValue('--side-w')) || 420;
+      const move = ev => { const w = Math.min(900, Math.max(280, startW + (ev.clientX - startX))); ws.style.setProperty('--side-w', w + 'px'); Store.set('rw.sideW', String(w)); };
+      const up = () => { rz.removeEventListener('pointermove', move); rz.removeEventListener('pointerup', up); renderPreview(); };
+      rz.addEventListener('pointermove', move); rz.addEventListener('pointerup', up);
     });
+    const toggleFocus = on => {
+      const v = on == null ? !document.body.classList.contains('writing-focus') : on;
+      document.body.classList.toggle('writing-focus', v);
+      $('#focus-btn').textContent = v ? '✕ خروج من ملء الشاشة' : '⛶ ملء الشاشة';
+      try { if (v && document.documentElement.requestFullscreen && !document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {}); else if (!v && document.fullscreenElement) document.exitFullscreen().catch(() => {}); } catch (e) { /* ignore */ }
+    };
+    $('#focus-btn').onclick = () => toggleFocus();
+
+    /* ---------- keyboard ---------- */
+    const onKey = e => {
+      if (!document.body.contains(ed)) { document.removeEventListener('keydown', onKey); return; }
+      const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+      if (mod && k === 's') { e.preventDefault(); save(false); }
+      else if (mod && k === 'p') { e.preventDefault(); $('#saveprint').click(); }
+      else if (mod && k === 'f' && !e.shiftKey) { e.preventDefault(); openFind(false); }
+      else if (mod && k === 'h') { e.preventDefault(); openFind(true); }
+      else if (mod && e.shiftKey && k === 'f') { e.preventDefault(); toggleFocus(); }
+      else if (mod && k === 'y' && document.activeElement === ed) { e.preventDefault(); document.execCommand('redo'); afterEdit(); }
+      else if (mod && k === '.') {
+        e.preventDefault(); const sel = getSelection(); if (!sel.rangeCount) return;
+        const f = findingAt(sel.anchorNode, sel.anchorOffset);
+        if (f) { const rect = f.range.getBoundingClientRect(); openMenu(f, rect.left, rect.bottom + 4); }
+      } else if (e.key === 'Escape') {
+        if (!menu.classList.contains('hidden')) hideMenu();
+        else if (!$('#findbar').classList.contains('hidden')) closeFind();
+        else if (document.body.classList.contains('writing-focus')) toggleFocus(false);
+      }
+    };
+    document.addEventListener('keydown', onKey);
 
     const guard = e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } };
     window.addEventListener('beforeunload', guard);
+    const onSpell = () => { if (document.body.contains(ed)) analyse(); else window.removeEventListener('rw-spell-ready', onSpell); };
+    window.addEventListener('rw-spell-ready', onSpell);
     window.addEventListener('hashchange', function off() {
       window.removeEventListener('beforeunload', guard);
       window.removeEventListener('hashchange', off);
+      window.removeEventListener('rw-spell-ready', onSpell);
+      if (autoTimer) clearInterval(autoTimer);
+      document.body.classList.remove('writing-focus');
+      if (HL_OK) ['rw-err', 'rw-warn', 'rw-unv', 'rw-style', 'rw-find', 'rw-find-cur'].forEach(k => CSS.highlights.delete(k));
     });
 
+    normalizeBlocks();
     updateStatus();
-    ed.focus();
+    analyse();
+    if (sideTab === 'preview') renderPreview();
+    if (!readOnly) ed.focus();
   };
 
   /* ================= TodayReview ================= */
@@ -1104,7 +1651,7 @@
     if (L.from === null) { L.from = monthStart(); L.to = today(); }
     const all = await DB.all('patients');
     const cols = [
-      ['PID', 'التسلسل'], ['PName', 'اسم المريض'], ['Dname', 'الطبيب'], ['DT', 'التاريخ'], ['TestType', 'الفحص'],
+      ['MonthlyNumber', 'الرقم الشهري'], ['PID', 'التسلسل'], ['PName', 'اسم المريض'], ['Dname', 'الطبيب'], ['DT', 'التاريخ'], ['TestType', 'الفحص'],
       ['Contrast', 'الصبغة'], ['PRICE', 'السعر'], ['PAGE', 'العمر'], ['PHONE', 'الهاتف'],
       ...(admin ? [['Testeer', 'الفاحص']] : []), ['Notess', 'الملاحظات'], ['NUSER', 'المستخدم'], ['State', 'الحالة'],
     ];
@@ -1219,6 +1766,7 @@
         if (k === 'PName') return `<td><b>${esc(p.PName)}</b></td>`;
         if (k === 'DT') return `<td class="num">${fmtDate(p.DT)}</td>`;
         if (k === 'PRICE' || k === 'PAGE') return `<td class="num">${esc(p[k])}</td>`;
+        if (k === 'MonthlyNumber') return `<td class="num"><b>${esc(p.MonthlyNumber ?? '')}</b>${p.SeqProvisional ? ' <span class="badge fb" title="رقم مؤقت سجل بدون اتصال">مؤقت</span>' : ''}</td>`;
         if (k === 'TestType') return `<td><span class="exam-tag ${(p.TestType || '').toLowerCase()}">${esc(p.TestType)}</span></td>`;
         if (k === 'State') return `<td><span class="pill ${esc(p.State)}">${p.State === 'Completed' ? 'مكتمل' : 'انتظار'}</span></td>`;
         if (k === 'PHONE') return `<td class="ltr num">${esc(p.PHONE)}</td>`;
@@ -1299,7 +1847,8 @@
 
   function exportCSV(rows, cols, name) {
     const q = v => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
-    const lines = [cols.map(c => q(c[1])).join(',')].concat(rows.map(p => cols.map(([k]) => q(k === 'DT' ? fmtDate(p[k]) : p[k])).join(',')));
+    const d = S.settings.csvDelimiter === ';' ? ';' : ',';
+    const lines = [cols.map(c => q(c[1])).join(d)].concat(rows.map(p => cols.map(([k]) => q(k === 'DT' ? fmtDate(p[k]) : k === 'State' ? (p.State === 'Completed' ? 'مكتمل' : 'انتظار') : p[k])).join(d)));
     download(name, '\uFEFF' + lines.join('\r\n'), 'text/csv;charset=utf-8');
   }
 
@@ -1368,6 +1917,292 @@
     q.focus();
   };
 
+  /* ================= Accounting: daily / monthly / annual / comparison ================= */
+  const cur = () => esc(S.settings.currency);
+  function billedNote(sum) {
+    return S.settings.trackPayments
+      ? `<div class="stats">${statBox('wallet', 'green', 'المبالغ المستلمة فعلياً', `${money(sum.TotalCollected)} <small>${cur()}</small>`, `<small class="muted">مسجلة لـ ${sum.PaymentsRecorded} من ${sum.TotalExaminations} فحص</small>`)}
+         ${statBox('clock', 'amber', 'المبالغ المتبقية (للسجلات المسجل دفعها)', `${money(sum.OutstandingBalance)} <small>${cur()}</small>`)}</div>`
+      : `<p class="muted tiny">جميع المبالغ هنا هي <b>مبالغ مفوترة</b> حسب سعر الفحص. النظام لا يسجل المبالغ المستلمة فعلياً (يمكن تفعيل تسجيل الدفعات من الاعدادات).</p>`;
+  }
+  const statBox = (ico, cls, label, val, extra = '') => `<div class="stat"><div class="stat-ico ${cls}">${ICO[ico]}</div><div class="stat-body"><div class="stat-label">${label}</div><div class="stat-val num">${val}</div>${extra}</div></div>`;
+  function summaryCards(sum) {
+    return `<div class="stats">
+      ${statBox('all', '', 'عدد الفحوصات', sum.TotalExaminations, `<small class="muted">${sum.TotalPatients} مريض مختلف</small>`)}
+      ${statBox('check', 'green', 'تقارير مكتملة', sum.CompletedReports)}
+      ${statBox('clock', 'amber', 'تقارير معلقة', sum.PendingReports)}
+      ${statBox('wallet', 'teal', 'اجمالي المبلغ المفوتر', `${money(sum.TotalRevenue)} <small>${cur()}</small>`, `<small class="muted">MRI ${money(sum.TotalMRI)} · CT ${money(sum.TotalCT)} · المعدل ${money(sum.AverageRevenue)}</small>`)}
+    </div>${billedNote(sum)}`;
+  }
+  function breakdownTable(title, m, { admin = true } = {}) {
+    const entries = Object.entries(m || {}).sort((a, b) => b[1].s - a[1].s || b[1].n - a[1].n);
+    const tot = entries.reduce((x, [, v]) => x + v.s, 0); const maxS = Math.max(1, ...entries.map(([, v]) => v.s));
+    return `<div class="card bd-card"><h2>${title}</h2>${entries.length ? `<table class="list"><thead><tr><th>البند</th><th>العدد</th>${admin ? '<th>المبلغ</th><th>%</th>' : ''}</tr></thead><tbody>
+      ${entries.map(([k, v]) => `<tr><td><div class="mini-bar-wrap"><span>${esc(k)}</span><div class="mini-bar"><span style="width:${Math.round((v.s / maxS) * 100)}%"></span></div></div></td>
+        <td class="num"><b>${v.n}</b></td>${admin ? `<td class="num">${money(v.s)}</td><td class="num muted">${tot ? Math.round((v.s / tot) * 1000) / 10 : 0}%</td>` : ''}</tr>`).join('')}
+      </tbody></table>` : '<p class="muted">لا توجد بيانات</p>'}</div>`;
+  }
+  function breakdowns(sum, opts) {
+    return `<div class="bd-grid">
+      ${breakdownTable('حسب نوع الفحص والصبغة', sum.RevenueBreakdown.byTypeContrast, opts)}
+      ${breakdownTable('حسب نوع الصبغة', sum.RevenueBreakdown.byContrast, opts)}
+      ${breakdownTable('حسب الفاحص (المشغل)', sum.OperatorBreakdown, opts)}
+      ${breakdownTable('حسب الطبيب المحول', sum.DoctorBreakdown, opts)}
+    </div>`;
+  }
+  function compareTable(a, b, la, lb) {
+    const labels = { TotalExaminations: 'عدد الفحوصات', TotalPatients: 'عدد المرضى', CompletedReports: 'تقارير مكتملة', PendingReports: 'تقارير معلقة', TotalMRI: 'مبلغ MRI', TotalCT: 'مبلغ CT', TotalRevenue: 'اجمالي المفوتر', AverageRevenue: 'معدل الفحص' };
+    return `<div class="table-wrap"><table class="list"><thead><tr><th>البند</th><th>${esc(la)}</th><th>${esc(lb)}</th><th>الفرق</th><th>التغير %</th></tr></thead><tbody>
+      ${Acct.compare(a, b).map(r => `<tr><td>${labels[r.key]}</td><td class="num">${money(r.a)}</td><td class="num">${money(r.b)}</td>
+        <td class="num ${r.diff > 0 ? 'ok-txt' : r.diff < 0 ? 'warn-txt' : ''}">${r.diff > 0 ? '+' : ''}${money(r.diff)}</td><td class="num">${r.pct == null ? '—' : r.pct + '%'}</td></tr>`).join('')}
+    </tbody></table></div>`;
+  }
+
+  routes.accounting = async function (arg) {
+    const mode = (arg || 'month').split(':')[0];
+    const param = (arg || '').split(':')[1] || '';
+    const all = await DB.all('patients');
+    const periods = await Acct.listPeriods(all);
+    const years = [...new Set(periods.map(p => p.PeriodKey.slice(0, 4)).concat(today().slice(0, 4)))].sort().reverse();
+    const tabs = [['day', 'يومي'], ['month', 'شهري'], ['year', 'سنوي'], ['compare', 'مقارنة شهرين']];
+    const periodOpts = sel => periods.map(p => `<option value="${p.PeriodKey}" ${p.PeriodKey === sel ? 'selected' : ''}>${esc(p.PeriodName)} — ${STATUS_AR[p.Status]}</option>`).join('');
+    let body = '', rows = [], title = '', range = '';
+
+    if (mode === 'day') {
+      const d = param || today(); rows = all.filter(p => p.DT === d);
+      title = `الملخص اليومي — ${fmtDate(d)}`; range = `${fmtDate(d)}`;
+      body = `<div class="card row"><label>التاريخ</label><input type="date" id="acc-d" value="${d}"></div>`;
+    } else if (mode === 'year') {
+      const y = param || today().slice(0, 4); rows = all.filter(p => String(p.DT).startsWith(y));
+      title = `الملخص السنوي — ${y}`; range = `01/01/${y} — 31/12/${y}`;
+      const months = Array.from({ length: 12 }, (_, i) => `${y}-${pad(i + 1)}`);
+      const perMonth = months.map(k => ({ k, s: Acct.summarize(Acct.inPeriod(all, k)), p: periods.find(x => x.PeriodKey === k) }));
+      const maxR = Math.max(1, ...perMonth.map(x => x.s.TotalRevenue));
+      body = `<div class="card row"><label>السنة</label><select id="acc-y">${years.map(x => `<option ${x === y ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+        <div class="card"><h2>حسب الشهر</h2><div class="table-wrap"><table class="list"><thead><tr><th>الشهر</th><th>الحالة</th><th>الفحوصات</th><th>MRI</th><th>CT</th><th>المفوتر</th><th></th></tr></thead><tbody>
+        ${perMonth.map(x => `<tr><td><a href="#accounting/month:${x.k}">${esc(Acct.periodName(x.k))}</a></td><td>${x.p ? STATUS_AR[x.p.Status] : '—'}</td><td class="num">${x.s.TotalExaminations}</td>
+          <td class="num">${money(x.s.TotalMRI)}</td><td class="num">${money(x.s.TotalCT)}</td><td class="num"><b>${money(x.s.TotalRevenue)}</b></td>
+          <td style="min-width:120px"><div class="mini-bar"><span style="width:${Math.round((x.s.TotalRevenue / maxR) * 100)}%"></span></div></td></tr>`).join('')}
+        </tbody></table></div></div>`;
+    } else if (mode === 'compare') {
+      const [ka, kb] = (param || `${Acct.prevPeriod(curPeriod())},${curPeriod()}`).split(',');
+      const sa = Acct.summarize(Acct.inPeriod(all, ka)), sb = Acct.summarize(Acct.inPeriod(all, kb));
+      title = 'مقارنة شهرين'; range = `${Acct.periodName(ka)} ↔ ${Acct.periodName(kb)}`;
+      body = `<div class="card row"><label>الشهر الاول</label><select id="cmp-a">${periodOpts(ka)}</select><label>الشهر الثاني</label><select id="cmp-b">${periodOpts(kb)}</select></div>
+        ${compareTable(sa, sb, Acct.periodName(ka), Acct.periodName(kb))}
+        <div class="bd-grid">${breakdownTable(`${Acct.periodName(ka)} — حسب الفحص`, sa.RevenueBreakdown.byTypeContrast)}${breakdownTable(`${Acct.periodName(kb)} — حسب الفحص`, sb.RevenueBreakdown.byTypeContrast)}</div>`;
+    } else {
+      const k = param || curPeriod(); rows = Acct.inPeriod(all, k);
+      const per = periods.find(x => x.PeriodKey === k);
+      const b = Acct.periodBounds(k);
+      title = `الملخص الشهري — ${Acct.periodName(k)}`; range = `${fmtDate(b.StartDate)} — ${fmtDate(b.EndDate)} · الفترة المحاسبية ${k} (${STATUS_AR[(per && per.Status) || 'Open']})`;
+      body = `<div class="card row"><label>الفترة المحاسبية</label><select id="acc-m">${periodOpts(k)}</select>
+        ${per && per.ArchiveID ? `<a class="btn small ghost" href="#archive/${k}">${ICO.archive} فتح الأرشيف</a>` : ''}</div>`;
+    }
+    const sum = rows.length || mode !== 'compare' ? Acct.summarize(rows, { trackPayments: S.settings.trackPayments }) : null;
+    view().innerHTML = `
+      <div class="page-head"><h1>المحاسبة والتقارير المالية</h1>
+        <div class="row">${mode !== 'compare' ? `<button class="btn small ghost" id="acc-csv">تصدير CSV</button><button class="btn small" id="acc-print">${ICO.print} طباعة الكشف المالي</button>` : ''}</div></div>
+      <div class="tabs">${tabs.map(([k, t]) => `<a href="#accounting/${k}" class="${k === mode ? 'active' : ''}">${t}</a>`).join('')}</div>
+      ${body}
+      ${mode !== 'compare' ? `<div class="period-banner"><b>${esc(title)}</b><span>${esc(range)}</span></div>${summaryCards(sum)}${breakdowns(sum)}` : `<div class="period-banner"><b>${esc(title)}</b><span>${esc(range)}</span></div>`}`;
+    const nav = v => go(`accounting/${mode}:${v}`);
+    if ($('#acc-d')) $('#acc-d').onchange = e => nav(e.target.value);
+    if ($('#acc-y')) $('#acc-y').onchange = e => nav(e.target.value);
+    if ($('#acc-m')) $('#acc-m').onchange = e => nav(e.target.value);
+    if ($('#cmp-a')) $('#cmp-a').onchange = $('#cmp-b').onchange = () => nav(`${$('#cmp-a').value},${$('#cmp-b').value}`);
+    if ($('#acc-csv')) $('#acc-csv').onclick = () => exportCSV(rows, PATIENT_COLS(true), `accounting_${mode}_${param || 'current'}.csv`);
+    if ($('#acc-print')) $('#acc-print').onclick = () => printStatement({ title, range, sum, kind: 'statement' });
+  };
+  const PATIENT_COLS = admin => [
+    ['MonthlyNumber', 'الرقم الشهري'], ['PID', 'التسلسل'], ['PName', 'اسم المريض'], ['Dname', 'الطبيب'], ['DT', 'التاريخ'], ['TestType', 'الفحص'],
+    ['Contrast', 'الصبغة'], ['PRICE', 'السعر'], ...(S.settings.trackPayments ? [['PAID', 'المستلم']] : []), ['PAGE', 'العمر'], ['PHONE', 'الهاتف'],
+    ...(admin ? [['Testeer', 'الفاحص']] : []), ['Notess', 'الملاحظات'], ['NUSER', 'المستخدم'], ['State', 'الحالة'],
+  ];
+
+  /* ================= Monthly closing & archive ================= */
+  routes.closing = async function (arg) {
+    if (arg && arg.startsWith('close-')) return closeWizard(arg.slice(6));
+    const all = await DB.all('patients');
+    const periods = await Acct.listPeriods(all);
+    const archives = await DB.all('monthlyArchives');
+    const admin = isAdmin();
+    const pk = curPeriod();
+    view().innerHTML = `
+      <div class="page-head"><h1>إغلاق الشهر والأرشيف الشهري</h1>
+        <div class="row"><input id="arc-q" placeholder="بحث عن شهر (مثال 2026-12 او كانون)" style="width:240px"><a class="btn small ghost" href="#accounting/compare">مقارنة شهرين</a></div></div>
+      <div class="card info-card">
+        <p>اغلاق الشهر <b>لا يحذف</b> اي سجل ولا يصفر قاعدة البيانات: يتم حفظ لقطة مالية ثابتة ومختومة (Hash) للشهر في الأرشيف، ويصبح الشهر للقراءة فقط،
+        وتبدأ الفترة الجديدة بترقيم شهري من 1 وبمجاميع صفرية لانها تحسب حسب الفترة فقط. تؤخذ نسخة احتياطية تلقائياً قبل كل اغلاق.</p>
+      </div>
+      <div class="table-wrap"><table class="list" id="per-table"><thead><tr><th>الفترة</th><th>الحالة</th><th>الفحوصات</th>${admin ? '<th>المفوتر</th>' : ''}<th>معلقة</th><th>اغلق في / بواسطة</th><th>الاجراءات</th></tr></thead><tbody>
+      ${periods.map(p => {
+        const rows = Acct.inPeriod(all, p.PeriodKey); const s = Acct.summarize(rows);
+        const arcs = archives.filter(a => a.PeriodKey === p.PeriodKey);
+        return `<tr data-q="${esc(p.PeriodKey + ' ' + p.PeriodName)}">
+          <td><b>${esc(p.PeriodName)}</b> <small class="muted num">${p.PeriodKey}</small>${p.PeriodKey === pk ? ' <span class="badge local">الحالية</span>' : ''}</td>
+          <td><span class="pill st-${p.Status}">${STATUS_AR[p.Status]}</span></td>
+          <td class="num">${s.TotalExaminations}</td>${admin ? `<td class="num">${money(s.TotalRevenue)}</td>` : ''}<td class="num">${s.PendingReports}</td>
+          <td class="tiny">${p.ClosedAt ? `${fmtTs(p.ClosedAt.replace('Z', '').slice(0, 19))} — ${esc(p.ClosedBy)}` : '—'}${p.Status === 'Reopened' ? `<br><span class="warn-txt">اعيد فتحه: ${esc(p.ReopenReason || '')}</span>` : ''}</td>
+          <td class="actions-cell">
+            ${arcs.length ? `<a class="btn small ghost" href="#archive/${p.PeriodKey}">${ICO.archive} الأرشيف (${arcs.length})</a>` : ''}
+            ${admin && p.Status !== 'Closed' && rows.length ? `<a class="btn small" href="#closing/close-${p.PeriodKey}">${ICO.lock} اغلاق الشهر</a>` : ''}
+            ${admin && p.Status === 'Closed' ? `<button class="btn small red" data-reopen="${p.PeriodKey}">اعادة فتح</button>` : ''}
+            <a class="btn small ghost" href="#accounting/month:${p.PeriodKey}">الملخص</a>
+          </td></tr>`;
+      }).join('') || `<tr><td colspan="7" class="empty-state">لا توجد فترات بعد</td></tr>`}
+      </tbody></table></div>`;
+    $('#arc-q').oninput = e => { const q = e.target.value.trim(); $$('#per-table tbody tr').forEach(tr => { tr.style.display = !q || (tr.dataset.q || '').includes(q) ? '' : 'none'; }); };
+    $$('[data-reopen]').forEach(b => {
+      b.onclick = async () => {
+        const k = b.dataset.reopen;
+        const reason = await showModal({ title: `اعادة فتح ${Acct.periodName(k)}`, message: 'اعادة الفتح عملية مدققة: تسجل باسمك مع السبب. اللقطة المؤرشفة الاصلية لا تتغير، وعند الاغلاق مجدداً تنشأ نسخة جديدة.',
+          input: { label: 'سبب اعادة الفتح (اجباري)', placeholder: 'مثال: تصحيح سعر فحص' }, confirmText: 'اعادة الفتح', danger: true });
+        if (!reason) return;
+        try { await Acct.reopenMonth(k, S.user.UserName, reason); toast('تم اعادة فتح الشهر وتسجيل العملية'); routes.closing(); }
+        catch (e) { toast(errMsg(e), 'err'); }
+      };
+    });
+  };
+
+  async function closeWizard(k) {
+    if (!isAdmin()) return routes.home();
+    const all = await DB.all('patients');
+    const rows = Acct.inPeriod(all, k);
+    const checks = await Acct.preCloseChecks(k, all, today());
+    const sum = Acct.summarize(rows, { trackPayments: S.settings.trackPayments });
+    const critical = checks.filter(c => c.level === 'critical');
+    const lvl = { critical: ['err', 'مانع'], warning: ['warn', 'تحذير'], info: ['info', 'معلومة'] };
+    view().innerHTML = `
+      <div class="page-head"><h1>${ICO.lock} اغلاق شهر ${esc(Acct.periodName(k))}</h1><a class="btn small ghost" href="#closing">رجوع</a></div>
+      <div class="period-banner"><b>الفترة المحاسبية ${k}</b><span>${fmtDate(Acct.periodBounds(k).StartDate)} — ${fmtDate(Acct.periodBounds(k).EndDate)}</span></div>
+      <div class="card"><h2>1. فحوصات ما قبل الاغلاق</h2>
+        ${checks.length ? checks.map(c => `<div class="alert ${lvl[c.level][0]}"><div><b>${lvl[c.level][1]}:</b> ${esc(c.message)}
+          ${c.items && c.items.length ? `<div class="tiny muted">${c.items.slice(0, 15).map(x => typeof x === 'number' ? `<a href="#edit/${x}">${x}</a>` : esc(x)).join('، ')}${c.items.length > 15 ? ' …' : ''}</div>` : ''}</div></div>`).join('')
+        : '<div class="alert ok">لا توجد مشاكل — البيانات متسقة</div>'}
+        ${checks.some(c => c.code === 'dup-monthly') ? '<button class="btn small" id="fix-prov">اعادة ترقيم السجلات المؤقتة المكررة</button>' : ''}
+      </div>
+      <div class="card"><h2>2. ملخص الشهر للتأكيد</h2>${summaryCards(sum)}${breakdowns(sum)}</div>
+      <div class="card"><h2>3. التأكيد النهائي</h2>
+        <ul class="tiny">
+          <li>ستؤخذ نسخة احتياطية كاملة تلقائياً${S.settings.autoDownloadBackupOnClose !== false ? ' وتنزل كملف على جهازك' : ''}.</li>
+          <li>ستحفظ لقطة ثابتة لـ ${rows.length} سجل مع بصمة SHA-256 ويتم التحقق منها قبل اعتماد الاغلاق.</li>
+          <li>لن يتم حذف او تعديل اي مريض. سجلات الشهر ستصبح للقراءة فقط.</li>
+          <li>تبدأ فترة ${esc(Acct.periodName(Acct.nextPeriod(k)))} بترقيم شهري مستقل يبدأ من 1.</li>
+        </ul>
+        <label class="chk"><input type="checkbox" id="cw-ok"> راجعت الملخص واؤكد صحة الارقام</label>
+        <div class="field" style="max-width:320px;margin-top:10px"><label>اكتب رمز الفترة <b class="num">${k}</b> للتأكيد</label><input id="cw-key" class="ltr num" placeholder="${k}"></div>
+        <div class="actions"><button class="btn red" id="cw-go" disabled>${ICO.lock} اغلاق الشهر نهائياً</button></div>
+        <ol class="steps" id="cw-steps"></ol>
+      </div>`;
+    const go2 = $('#cw-go');
+    const upd = () => { go2.disabled = !!critical.length || !$('#cw-ok').checked || $('#cw-key').value.trim() !== k; };
+    $('#cw-ok').onchange = upd; $('#cw-key').oninput = upd; upd();
+    const fp = $('#fix-prov');
+    if (fp) fp.onclick = async () => {
+      const prov = rows.filter(p => p.SeqProvisional);
+      if (!prov.length) return toast('الارقام المكررة ليست مؤقتة — راجع السجلات يدوياً', 'err');
+      for (const p of prov) {
+        const c = await DB.get('sequenceCounters', k); const n = ((c && c.Last) || 0) + 1;
+        const old = { ...p };
+        await DB.put('sequenceCounters', { PeriodKey: k, Last: n, UpdatedAt: new Date().toISOString() });
+        await DB.put('patients', { ...p, MonthlyNumber: n, SeqProvisional: false });
+        await Acct.log({ user: S.user.UserName, action: 'Patient record changed', period: k, recordId: p.PID, description: `اعادة ترقيم رقم مؤقت ${old.MonthlyNumber} ← ${n}` });
+      }
+      toast(`تم اعادة ترقيم ${prov.length} سجل`); closeWizard(k);
+    };
+    const stepNames = { checks: 'فحص اتساق البيانات', backup: 'انشاء نسخة احتياطية', snapshot: 'توليد لقطة الاغلاق', verify: 'التحقق من سلامة اللقطة', close: 'اعتماد الاغلاق وبدء فترة جديدة' };
+    go2.onclick = async () => {
+      go2.disabled = true;
+      const steps = $('#cw-steps'); steps.innerHTML = '';
+      const mark = s => { $$('li', steps).forEach(li => li.classList.add('done')); steps.insertAdjacentHTML('beforeend', `<li class="active">${stepNames[s]}…</li>`); };
+      try {
+        const { archive } = await Acct.closeMonth(k, S.user.UserName, {
+          today: today(), trackPayments: S.settings.trackPayments, onStep: mark,
+          backup: async reason => (await createBackup(reason, { pinned: true, download: S.settings.autoDownloadBackupOnClose !== false })).id,
+        });
+        $$('li', steps).forEach(li => { li.classList.remove('active'); li.classList.add('done'); });
+        toast(`تم اغلاق ${Acct.periodName(k)} بنجاح`);
+        setTimeout(() => go('archive/' + archive.PeriodKey), 700);
+      } catch (e) {
+        $$('li.active', steps).forEach(li => { li.classList.remove('active'); li.classList.add('failed'); });
+        await showModal({ title: 'لم يتم اغلاق الشهر', message: errMsg(e) + ' — لم تتغير حالة الشهر.', confirmText: 'حسناً', cancelText: null });
+        upd();
+      }
+    };
+  }
+
+  routes.archive = async function (arg) {
+    const [k, ver] = String(arg || '').split('@');
+    if (!k) return go('closing');
+    const all = await DB.all('patients');
+    const versions = (await DB.all('monthlyArchives')).filter(a => a.PeriodKey === k).sort((a, b) => b.SnapshotVersion - a.SnapshotVersion);
+    const period = await Acct.getPeriod(k);
+    if (!versions.length) { view().innerHTML = `<div class="card empty-state">${ICO.archive}<p>لا يوجد أرشيف لهذا الشهر بعد.</p><a class="btn small" href="#closing">رجوع</a></div>`; return; }
+    const arch = versions.find(a => String(a.SnapshotVersion) === ver) || versions.find(a => !a.Superseded) || versions[0];
+    const valid = await Acct.verifyArchive(arch);
+    const diff = Acct.diffWithSnapshot(arch, all);
+    const rows = Acct.inPeriod(all, k).sort((a, b) => (a.MonthlyNumber || 0) - (b.MonthlyNumber || 0));
+    const admin = isAdmin();
+    const log = (await DB.all('activityLog')).filter(l => l.Period === k).sort((a, b) => b.Timestamp.localeCompare(a.Timestamp));
+    view().innerHTML = `
+      <div class="page-head"><h1>${ICO.archive} أرشيف ${esc(arch.PeriodName)}</h1>
+        <div class="row">
+          <button class="btn small" id="ar-print">${ICO.print} كشف الاغلاق الشهري</button>
+          <button class="btn small ghost" id="ar-list">طباعة قائمة المرضى</button>
+          <button class="btn small ghost" id="ar-receipts">طباعة كل الوصولات</button>
+          <button class="btn small ghost" id="ar-csv">تصدير CSV / Excel</button>
+          <button class="btn small ghost" id="ar-json">تصدير الأرشيف JSON</button>
+          <a class="btn small ghost" href="#closing">رجوع</a>
+        </div></div>
+      <div class="period-banner"><b>الفترة ${k} · نسخة اللقطة ${arch.SnapshotVersion}${arch.Superseded ? ' (مستبدلة بنسخة احدث)' : ''}</b>
+        <span>${fmtDate(arch.StartDate)} — ${fmtDate(arch.EndDate)} · اغلق ${fmtTs(arch.ClosedAt.replace('Z', '').slice(0, 19))} بواسطة ${esc(arch.ClosedBy)} · الحالة الحالية: ${STATUS_AR[(period && period.Status) || 'Open']}</span></div>
+      <div class="alert ${valid ? 'ok' : 'err'}">${valid ? ICO.check : ICO.lock}<div><b>${valid ? 'اللقطة سليمة' : 'تحذير: بصمة اللقطة لا تطابق محتواها!'}</b>
+        <span class="tiny ltr-inline"> SHA-256 ${esc(arch.SnapshotHash)}</span></div></div>
+      ${versions.length > 1 ? `<div class="card row"><span>النسخ:</span>${versions.map(v => `<a class="btn small ${v.ArchiveID === arch.ArchiveID ? '' : 'ghost'}" href="#archive/${k}@${v.SnapshotVersion}">v${v.SnapshotVersion} — ${fmtDate(v.ClosedAt.slice(0, 10))}</a>`).join('')}</div>` : ''}
+      ${diff.changed.length || diff.missing.length || diff.added.length ? `<div class="alert warn"><div><b>السجلات الحالية تختلف عن اللقطة المؤرشفة</b> (بعد اعادة فتح او تصحيح):
+        ${diff.changed.length ? `معدلة ${diff.changed.length} [${diff.changed.slice(0, 8).map(c => `${c.PID}: ${c.fields.join('/')}`).join('، ')}]` : ''} ${diff.missing.length ? ` · محذوفة ${diff.missing.length}` : ''} ${diff.added.length ? ` · مضافة ${diff.added.length}` : ''}
+        <br><span class="tiny">الأرقام المالية ادناه هي ارقام اللقطة الاصلية ولا تتغير.</span></div></div>` : ''}
+      ${summaryCards(arch)}
+      ${breakdowns(arch)}
+      <div class="card"><h2>المرضى المؤرشفون (${rows.length}) <span class="badge">للقراءة فقط</span></h2>
+        <div class="table-wrap"><table class="list"><thead><tr><th>الرقم الشهري</th><th>التسلسل</th><th>اسم المريض</th><th>التاريخ</th><th>الفحص</th><th>السعر</th><th>الحالة</th><th></th></tr></thead><tbody>
+        ${rows.map(p => `<tr><td class="num"><b>${p.MonthlyNumber ?? ''}</b></td><td class="num">${p.PID}</td><td>${esc(p.PName)}</td><td class="num">${fmtDate(p.DT)}</td>
+          <td>${esc(p.TestType)} ${esc(p.Contrast)}</td><td class="num">${money(p.PRICE)}</td><td><span class="pill ${esc(p.State)}">${p.State === 'Completed' ? 'مكتمل' : 'انتظار'}</span></td>
+          <td class="actions-cell"><a class="btn small ghost" href="#write/${p.PID}">التقرير</a>${hasText(p.RTXT) ? `<button class="btn small green" data-print="${p.PID}">طباعة</button>` : ''}<button class="btn small ghost" data-receipt="${p.PID}">وصل</button></td></tr>`).join('')}
+        </tbody></table></div></div>
+      <div class="card"><h2>سجل عمليات هذه الفترة</h2>${activityTable(log.slice(0, 100))}</div>`;
+    bindPrintButtons();
+    const title = `كشف الاغلاق الشهري — ${arch.PeriodName}`;
+    $('#ar-print').onclick = () => printStatement({ title, range: `${fmtDate(arch.StartDate)} — ${fmtDate(arch.EndDate)} · نسخة ${arch.SnapshotVersion}`, sum: arch, kind: 'closing', arch });
+    $('#ar-list').onclick = () => printList(rows, PATIENT_COLS(admin), { from: arch.StartDate, to: arch.EndDate });
+    $('#ar-receipts').onclick = () => printAllReceipts(rows);
+    $('#ar-csv').onclick = async () => {
+      const idx = arch.SnapshotFields;
+      const snapRows = arch.Snapshot.map(r => Object.fromEntries(idx.map((f, i) => [f, r[i]])));
+      exportCSV(snapRows, PATIENT_COLS(true).filter(c => idx.includes(c[0])), `archive_${k}_v${arch.SnapshotVersion}.csv`);
+      await Acct.log({ user: S.user.UserName, action: 'Archive exported', period: k, recordId: arch.ArchiveID, description: 'CSV' });
+    };
+    $('#ar-json').onclick = async () => {
+      const data = { app: 'report-writer-archive', version: 1, exported: new Date().toISOString(), archive: arch, versions: versions.map(v => v.ArchiveID), period, patients: rows, activityLog: log };
+      download(`archive_${k}_v${arch.SnapshotVersion}.json`, JSON.stringify(data, null, 1), 'application/json');
+      await Acct.log({ user: S.user.UserName, action: 'Archive exported', period: k, recordId: arch.ArchiveID, description: 'JSON' });
+    };
+  };
+
+  const ACTION_AR = {
+    'Month opened': 'فتح شهر', 'Month closed': 'اغلاق شهر', 'Month reopened': 'اعادة فتح شهر', 'Closing snapshot generated': 'توليد لقطة الاغلاق',
+    'Financial correction': 'تصحيح مالي', 'Patient added to historical period': 'اضافة مريض لفترة سابقة', 'Patient record changed': 'تعديل سجل مريض',
+    'Archive exported': 'تصدير أرشيف', 'Archive restored': 'استرجاع أرشيف', 'Patient deleted': 'حذف مريض', 'Database migrated': 'ترقية قاعدة البيانات',
+    'Report changed in closed period': 'تعديل تقرير في شهر مغلق', 'Backup restored': 'استرجاع نسخة احتياطية', 'Dictionary changed': 'تعديل القاموس',
+  };
+  function activityTable(rows) {
+    return rows.length ? `<div class="table-wrap"><table class="list"><thead><tr><th>الوقت</th><th>المستخدم</th><th>العملية</th><th>الفترة</th><th>السجل</th><th>الوصف</th></tr></thead><tbody>
+      ${rows.map(l => `<tr><td class="num tiny">${fmtTs(l.Timestamp.replace('Z', '').slice(0, 19))}</td><td>${esc(l.User)}</td><td><span class="badge act-${esc(l.Action.split(' ')[0])}">${esc(ACTION_AR[l.Action] || l.Action)}</span></td>
+        <td class="num">${esc(l.Period)}</td><td class="num">${esc(l.RecordID)}</td><td class="tiny">${esc(l.Description)}</td></tr>`).join('')}
+    </tbody></table></div>` : '<p class="muted">لا توجد عمليات مسجلة</p>';
+  }
+
   /* ================= Change Password ================= */
   routes.password = function () {
     view().innerHTML = `
@@ -1401,11 +2236,14 @@
   };
 
   /* ================= Admin Tools ================= */
-  routes.admin = async function (tab) {
-    tab = tab || 'users';
+  routes.admin = async function (arg) {
+    const [tab0, sub] = String(arg || 'users').split(':');
+    const tab = tab0 || 'users';
     const tabs = [
       ['users', 'المستخدمين'],
       ['audit', 'سجل عمليات الدخول'],
+      ['activity', 'سجل التدقيق'],
+      ['dictionary', 'القاموس الطبي'],
       ['settings', 'الاعدادات والقوائم'],
       ['firebase', 'Firebase'],
       ['backup', 'النسخ الاحتياطي'],
@@ -1414,7 +2252,7 @@
       <div class="page-head"><h1>ادوات النظام</h1></div>
       <div class="tabs">${tabs.map(([k, t]) => `<a href="#admin/${k}" class="${k === tab ? 'active' : ''}">${t}</a>`).join('')}</div>
       <div id="tab"></div>`;
-    await (adminTabs[tab] || adminTabs.users)($('#tab'));
+    await (adminTabs[tab] || adminTabs.users)($('#tab'), sub);
   };
 
   const adminTabs = {
@@ -1508,6 +2346,157 @@
       $('#au').oninput = $('#ad').onchange = draw; draw();
     },
 
+    async activity(el) {
+      const rows = (await DB.all('activityLog')).sort((a, b) => b.Timestamp.localeCompare(a.Timestamp));
+      const actions = [...new Set(rows.map(r => r.Action))];
+      el.innerHTML = `<div class="card row">
+          <select id="ac-a"><option value="">كل العمليات</option>${actions.map(a => `<option value="${esc(a)}">${esc(ACTION_AR[a] || a)}</option>`).join('')}</select>
+          <input id="ac-u" placeholder="المستخدم"><input id="ac-p" placeholder="الفترة YYYY-MM" class="ltr" style="width:130px"><input id="ac-d" type="date">
+          <span class="spacer"></span><span class="badge num" id="ac-n"></span><button class="btn small ghost" id="ac-csv">تصدير CSV</button></div>
+        <div id="ac-t"></div>`;
+      let cur = rows;
+      const draw = () => {
+        const a = $('#ac-a').value, u = $('#ac-u').value.trim(), pp = $('#ac-p').value.trim(), d = $('#ac-d').value;
+        cur = rows.filter(r => (!a || r.Action === a) && (!u || (r.User || '').includes(u)) && (!pp || (r.Period || '').startsWith(pp)) && (!d || r.Timestamp.startsWith(d)));
+        $('#ac-n').textContent = `العدد: ${cur.length}`;
+        $('#ac-t').innerHTML = activityTable(cur.slice(0, 1000));
+      };
+      ['#ac-a', '#ac-u', '#ac-p', '#ac-d'].forEach(s => { $(s).oninput = draw; $(s).onchange = draw; });
+      $('#ac-csv').onclick = () => exportCSV(cur.map(r => ({ ...r, Action: ACTION_AR[r.Action] || r.Action })), [['Timestamp', 'الوقت'], ['User', 'المستخدم'], ['Action', 'العملية'], ['Period', 'الفترة'], ['RecordID', 'السجل'], ['Description', 'الوصف']], `activity_${today()}.csv`);
+      draw();
+    },
+
+    async dictionary(el, sub) {
+      sub = sub || 'review';
+      const [words, terms, corrs, userDict, stats] = await Promise.all([DB.all('dictionaryWords'), DB.all('medicalTerms'), DB.all('dictionaryCorrections'), DB.all('userDictionary'), DB.all('learningStatistics')]);
+      const meta = stats.find(x => x.key === '__meta');
+      const pending = words.filter(w => !w.Approved && !w.Rejected).sort((a, b) => (b.Frequency || 0) - (a.Frequency || 0));
+      const subs = [['review', `مراجعة المتعلَّم (${pending.length})`], ['search', 'بحث وتعديل'], ['add', 'اضافة كلمة / مصطلح'], ['frequent', 'الاكثر استخداماً'], ['corrections', `سجل التصحيحات (${corrs.length})`], ['users', 'قواميس المستخدمين'], ['io', 'استيراد / تصدير / التعلم']];
+      const logDict = d => Acct.log({ user: S.user.UserName, action: 'Dictionary changed', description: d }).catch(() => {});
+      const after = async () => { await reloadDictionary(); routes.admin('dictionary:' + sub); };
+      el.innerHTML = `
+        <div class="stats">
+          ${statBox('book', '', 'كلمات معتمدة', words.filter(w => w.Approved).length)}
+          ${statBox('book', 'teal', 'مصطلحات طبية', terms.length)}
+          ${statBox('clock', 'amber', 'بانتظار المراجعة', pending.length)}
+          ${statBox('check', 'green', 'تصحيحات محفوظة', corrs.length)}
+        </div>
+        <p class="muted tiny">${meta ? `آخر تعلم كامل: ${fmtTs(meta.lastFullLearn.replace('Z', '').slice(0, 19))} — ${meta.reportsScanned} تقرير، ${meta.distinctWords} كلمة مختلفة.` : 'لم يتم التعلم من التقارير بعد.'}
+          الكلمات المتعلمة لا تعتبر صحيحة لمجرد تكرارها — تحتاج موافقة المدير.</p>
+        <div class="tabs sub-tabs">${subs.map(([k, t]) => `<a href="#admin/dictionary:${k}" class="${k === sub ? 'active' : ''}">${t}</a>`).join('')}</div>
+        <div id="dict-body"></div>`;
+      const body = $('#dict-body');
+
+      if (sub === 'review') {
+        const min = 2;
+        body.innerHTML = `<div class="card row"><span>اعتماد كل الكلمات التي ظهرت في</span><input id="bulk-n" type="number" min="2" value="5" style="width:80px"><span>تقارير او اكثر</span><button class="btn small" id="bulk-ok">اعتماد جماعي</button></div>
+          <div class="table-wrap"><table class="list"><thead><tr><th>الكلمة</th><th>عدد التقارير</th><th>اقرب كلمة معروفة</th><th>الاجراءات</th></tr></thead><tbody>
+          ${pending.slice(0, 300).map(w => { const sg = Spell.suggest(w.Word, 2).map(x => x.word); return `<tr>
+            <td class="ltr-inline"><b>${esc(w.Word)}</b></td><td class="num">${w.Frequency || 0}</td><td class="ltr-inline muted">${esc(sg.join('، ') || '—')}</td>
+            <td class="actions-cell"><button class="btn small green" data-ok="${esc(w.WordID)}">اعتماد</button>
+              ${sg[0] ? `<button class="btn small soft" data-corr="${esc(w.WordID)}" data-to="${esc(sg[0])}">خطأ ← ${esc(sg[0])}</button>` : ''}
+              <button class="btn small ghost" data-no="${esc(w.WordID)}">رفض</button></td></tr>`; }).join('') || `<tr><td colspan="4" class="empty-state">لا توجد كلمات بانتظار المراجعة (الحد الادنى ${min} تقارير)</td></tr>`}
+          </tbody></table></div>`;
+        $$('[data-ok]', body).forEach(b => { b.onclick = async () => { await Dict.approveWord(b.dataset.ok, S.user.UserName, true); logDict(`اعتماد ${b.dataset.ok}`); after(); }; });
+        $$('[data-no]', body).forEach(b => { b.onclick = async () => { await Dict.approveWord(b.dataset.no, S.user.UserName, false); logDict(`رفض ${b.dataset.no}`); after(); }; });
+        $$('[data-corr]', body).forEach(b => { b.onclick = async () => {
+          const w = words.find(x => x.WordID === b.dataset.corr);
+          await Dict.recordCorrection(w.Word, b.dataset.to, S.user.UserName); await Dict.approveWord(w.WordID, S.user.UserName, false);
+          logDict(`تصحيح ${w.Word} ← ${b.dataset.to}`); after(); }; });
+        $('#bulk-ok').onclick = async () => {
+          const n = +$('#bulk-n').value || 5; const list = pending.filter(w => (w.Frequency || 0) >= n);
+          const ok = await showModal({ title: 'اعتماد جماعي', message: `سيتم اعتماد ${list.length} كلمة كصحيحة. راجع القائمة اولاً للتأكد من عدم وجود اخطاء املائية متكررة.`, confirmText: 'اعتماد' });
+          if (!ok) return; for (const w of list) await Dict.approveWord(w.WordID, S.user.UserName, true); logDict(`اعتماد جماعي ${list.length} كلمة (>= ${n})`); after();
+        };
+      } else if (sub === 'search' || sub === 'add') {
+        body.innerHTML = sub === 'add' ? `<form id="dw" class="card"><div class="grid">
+            <div class="field"><label>الكلمة / المصطلح</label><input name="w" required></div>
+            <div class="field"><label>النوع</label><select name="kind"><option value="word">كلمة قاموس</option><option value="term">مصطلح طبي</option></select></div>
+            <div class="field"><label>التصنيف</label><select name="cat">${['medical', 'anatomy', 'pathology', 'imaging', 'descriptors', 'abbreviations', 'general', 'arabic'].map(c => `<option>${c}</option>`).join('')}</select></div>
+            <div class="field"><label>صيغ بديلة (للمصطلح، مفصولة بفاصلة)</label><input name="alt" class="ltr"></div>
+            <div class="field wide"><label>وصف (اختياري)</label><input name="desc"></div>
+            <label class="chk"><input type="checkbox" name="ok" checked> معتمد</label></div>
+            <div class="actions"><button class="btn">اضافة</button></div></form>`
+          : `<div class="card row"><input id="ds-q" placeholder="ابحث في القاموس والمصطلحات..." style="flex:1" class="ltr"><select id="ds-src"><option value="">الكل</option><option value="word">كلمات</option><option value="term">مصطلحات طبية</option></select></div><div id="ds-res"></div>`;
+        if (sub === 'add') {
+          $('#dw').onsubmit = async e => {
+            e.preventDefault(); const f = e.target; const w = f.w.value.trim(); if (!w) return;
+            if (f.kind.value === 'term') {
+              const n = RW_Spell.normalizeWord(w);
+              await DB.put('medicalTerms', { TermID: `${RW_Spell.langOf(n)}:${n}`, Term: n, AlternativeTerms: f.alt.value.split(',').map(x => RW_Spell.normalizeWord(x)).filter(Boolean), Language: RW_Spell.langOf(n), MedicalCategory: f.cat.value, Description: f.desc.value, Approved: f.ok.checked, Source: 'manual', CreatedAt: new Date().toISOString() });
+            } else await Dict.addWord({ word: w, category: f.cat.value, approved: f.ok.checked, user: S.user.UserName });
+            logDict(`اضافة ${w}`); toast('تمت الاضافة'); f.reset(); await reloadDictionary();
+          };
+        } else {
+          const draw = () => {
+            const q = RW_Spell.normalizeWord($('#ds-q').value), src = $('#ds-src').value;
+            const res = [
+              ...(src !== 'term' ? words.filter(w => !q || w.NormalizedWord.includes(q)).map(w => ({ t: 'word', id: w.WordID, w: w.Word, cat: w.Category, f: w.Frequency, ok: w.Approved, rej: w.Rejected })) : []),
+              ...(src !== 'word' ? terms.filter(t => !q || t.Term.includes(q)).map(t => ({ t: 'term', id: t.TermID, w: t.Term, cat: t.MedicalCategory, f: '', ok: t.Approved !== false, alt: (t.AlternativeTerms || []).join(', '), src: t.Source })) : []),
+            ].slice(0, 300);
+            $('#ds-res').innerHTML = `<div class="table-wrap"><table class="list"><thead><tr><th>الكلمة</th><th>النوع</th><th>التصنيف</th><th>التكرار</th><th>الحالة</th><th></th></tr></thead><tbody>
+              ${res.map(r => `<tr><td class="ltr-inline"><b>${esc(r.w)}</b>${r.alt ? ` <small class="muted">(${esc(r.alt)})</small>` : ''}</td><td>${r.t === 'term' ? 'مصطلح' : 'كلمة'}</td><td>${esc(r.cat || '')}</td><td class="num">${r.f ?? ''}</td>
+                <td>${r.ok ? '<span class="pill Completed">معتمد</span>' : r.rej ? '<span class="pill st-Closed">مرفوض</span>' : '<span class="pill Pending">بانتظار</span>'}</td>
+                <td class="actions-cell"><button class="btn small ghost" data-tog="${esc(r.t + '|' + r.id)}">${r.ok ? 'الغاء الاعتماد' : 'اعتماد'}</button>
+                  <button class="btn small ghost" data-ed="${esc(r.t + '|' + r.id)}">تعديل</button><button class="btn small red" data-del="${esc(r.t + '|' + r.id)}">حذف</button></td></tr>`).join('') || '<tr><td colspan="6" class="empty-state">لا نتائج</td></tr>'}
+              </tbody></table></div>`;
+            const split = v => { const i = v.indexOf('|'); return [v.slice(0, i), v.slice(i + 1)]; };
+            $$('[data-tog]', body).forEach(b => { b.onclick = async () => { const [t, id] = split(b.dataset.tog);
+              if (t === 'word') { const w = words.find(x => x.WordID === id); await Dict.approveWord(id, S.user.UserName, !w.Approved); }
+              else { const x = terms.find(y => y.TermID === id); await DB.put('medicalTerms', { ...x, Approved: x.Approved === false }); }
+              logDict(`تغيير اعتماد ${id}`); after(); }; });
+            $$('[data-del]', body).forEach(b => { b.onclick = async () => { const [t, id] = split(b.dataset.del);
+              const ok = await showModal({ title: 'حذف من القاموس', message: `حذف "${id}"؟`, confirmText: 'حذف', danger: true }); if (!ok) return;
+              await DB.del(t === 'word' ? 'dictionaryWords' : 'medicalTerms', id); logDict(`حذف ${id}`); after(); }; });
+            $$('[data-ed]', body).forEach(b => { b.onclick = async () => { const [t, id] = split(b.dataset.ed);
+              const rec = t === 'word' ? words.find(x => x.WordID === id) : terms.find(x => x.TermID === id);
+              const v = await showModal({ title: 'تعديل التصنيف', input: { label: 'التصنيف', value: t === 'word' ? rec.Category : rec.MedicalCategory }, confirmText: 'حفظ' });
+              if (v == null) return;
+              if (t === 'word') await DB.put('dictionaryWords', { ...rec, Category: v, UpdatedAt: new Date().toISOString() }); else await DB.put('medicalTerms', { ...rec, MedicalCategory: v });
+              logDict(`تعديل ${id}`); after(); }; });
+          };
+          $('#ds-q').oninput = draw; $('#ds-src').onchange = draw; draw();
+        }
+      } else if (sub === 'frequent') {
+        const top = stats.filter(x => x.key !== '__meta').sort((a, b) => (b.docs || 0) - (a.docs || 0)).slice(0, 150);
+        body.innerHTML = `<div class="card"><div class="word-cloud">${top.map(x => `<span title="${x.docs} تقرير" class="${Spell.isKnown(x.word) ? '' : 'unk'}">${esc(x.word)} <small>${x.docs}</small></span>`).join('') || '<p class="muted">لا توجد احصائيات بعد — شغل التعلم من التقارير.</p>'}</div>
+          <p class="muted tiny">الكلمات المظللة غير معروفة للقاموس العام او الطبي.</p></div>`;
+      } else if (sub === 'corrections') {
+        const list = corrs.slice().sort((a, b) => (b.Occurrences || 0) - (a.Occurrences || 0) || String(b.UpdatedAt || '').localeCompare(String(a.UpdatedAt || '')));
+        body.innerHTML = `<div class="table-wrap"><table class="list"><thead><tr><th>الخطأ</th><th>التصحيح</th><th>مرات الاستخدام</th><th>المصدر</th><th>بواسطة</th><th>الحالة</th><th></th></tr></thead><tbody>
+          ${list.map(c => `<tr><td class="ltr-inline warn-txt">${esc(c.IncorrectWord)}</td><td class="ltr-inline ok-txt"><b>${esc(c.CorrectWord)}</b></td><td class="num">${c.Occurrences || 0}</td><td>${esc(c.Source || '')}</td><td>${esc(c.ApprovedBy || c.LastUsedBy || '')}</td>
+            <td>${c.Approved !== false ? 'فعال' : 'موقوف'}</td><td class="actions-cell"><button class="btn small ghost" data-ct="${esc(c.CorrectionID)}">${c.Approved !== false ? 'ايقاف' : 'تفعيل'}</button><button class="btn small red" data-cd="${esc(c.CorrectionID)}">حذف</button></td></tr>`).join('')}
+          </tbody></table></div>`;
+        $$('[data-ct]', body).forEach(b => { b.onclick = async () => { const c = corrs.find(x => x.CorrectionID === b.dataset.ct); await DB.put('dictionaryCorrections', { ...c, Approved: c.Approved === false }); logDict(`تبديل تصحيح ${c.CorrectionID}`); after(); }; });
+        $$('[data-cd]', body).forEach(b => { b.onclick = async () => { await DB.del('dictionaryCorrections', b.dataset.cd); logDict(`حذف تصحيح ${b.dataset.cd}`); after(); }; });
+      } else if (sub === 'users') {
+        body.innerHTML = `<div class="table-wrap"><table class="list"><thead><tr><th>المستخدم</th><th>الكلمة</th><th>اضيفت</th><th></th></tr></thead><tbody>
+          ${userDict.map(u => `<tr><td>${esc(u.UserID)}</td><td class="ltr-inline"><b>${esc(u.Word)}</b></td><td class="num tiny">${fmtDate((u.AddedAt || '').slice(0, 10))}</td>
+            <td class="actions-cell">${isAdmin() ? `<button class="btn small soft" data-pr="${esc(u.id)}">ترقية الى القاموس العام</button>` : ''}<button class="btn small red" data-ud="${esc(u.id)}">حذف</button></td></tr>`).join('') || '<tr><td colspan="4" class="empty-state">لا توجد كلمات شخصية</td></tr>'}
+          </tbody></table></div>`;
+        $$('[data-ud]', body).forEach(b => { b.onclick = async () => { await DB.del('userDictionary', b.dataset.ud); after(); }; });
+        $$('[data-pr]', body).forEach(b => { b.onclick = async () => { const u = userDict.find(x => x.id === b.dataset.pr); await Dict.addWord({ word: u.Word, approved: true, user: S.user.UserName, source: 'user' }); logDict(`ترقية ${u.Word}`); after(); }; });
+      } else if (sub === 'io') {
+        body.innerHTML = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))">
+          <div class="card"><h2>التعلم من التقارير</h2><p class="muted">قراءة كل التقارير المحفوظة واستخراج المفردات وتكرارها. المفردات الجديدة تبقى بانتظار المراجعة.</p><button class="btn" id="relearn">التعلم من التقارير الان</button></div>
+          <div class="card"><h2>اعادة ضبط احصائيات التعلم</h2><p class="muted">يحذف الاحصائيات والكلمات المتعلمة غير المعتمدة فقط. الكلمات والمصطلحات المعتمدة والتصحيحات لا تتأثر.</p><button class="btn red" id="reset-learn">اعادة الضبط</button></div>
+          <div class="card"><h2>تصدير / استيراد القاموس</h2><div class="actions"><button class="btn ghost" id="dict-exp">تصدير القاموس (JSON)</button>
+            <label class="btn ghost">استيراد قاموس<input type="file" id="dict-imp" accept=".json" hidden></label></div>
+            <p class="muted tiny">يمكن استيراد قواميس اضافية بنفس الصيغة (dictionaryWords / medicalTerms / dictionaryCorrections).</p></div></div>`;
+        $('#relearn').onclick = async () => { const b = $('#relearn'); b.disabled = true; const r = await Dict.learnFromReports(await DB.all('patients'), Spell); logDict(`تعلم: ${r.scanned} تقرير`); toast(`تم: ${r.scanned} تقرير، ${r.distinct} كلمة، ${r.candidates} كلمة جديدة للمراجعة`); after(); };
+        $('#reset-learn').onclick = async () => {
+          const ok = await showModal({ title: 'اعادة ضبط التعلم', message: 'حذف احصائيات التعلم والكلمات المتعلمة غير المعتمدة؟', confirmText: 'اعادة الضبط', danger: true }); if (!ok) return;
+          const r = await Dict.resetLearning(); logDict(`اعادة ضبط التعلم (${r.removed} كلمة)`); toast(`تم حذف ${r.stats} احصائية و ${r.removed} كلمة غير معتمدة`); after();
+        };
+        $('#dict-exp').onclick = async () => download(`dictionary_${today()}.json`, JSON.stringify(await Dict.exportAll()), 'application/json');
+        $('#dict-imp').onchange = async e => {
+          const file = e.target.files[0]; if (!file) return;
+          try { const data = JSON.parse(await file.text()); const c = await Dict.importAll(data); logDict(`استيراد قاموس ${JSON.stringify(c)}`); toast('تم الاستيراد: ' + Object.entries(c).map(([k, v]) => `${k}: ${v}`).join('، ')); after(); }
+          catch (err) { toast('ملف غير صالح: ' + errMsg(err), 'err'); }
+        };
+      }
+    },
+
     async settings(el) {
       const st = S.settings;
       const lines = a => esc((a || []).join('\n'));
@@ -1534,7 +2523,47 @@
           <button class="btn small red" data-tdel="${i}">حذف</button>
         </div>`).join('') || '<p class="muted">لا توجد قوالب محفوظة</p>'}
         <p class="muted" style="margin:10px 0 0;font-size:13px">لاضافة قالب جديد: اكتب التقرير في شاشة كتابة التقرير ثم اضغط "حفظ النص كقالب".</p>
-      </div>`;
+      </div>
+      <form id="sf2" class="settings-sections">
+        <div class="card"><h2>هوية المستشفى</h2><div class="grid">
+          <div class="field"><label>اسم المستشفى</label><input name="hospitalName" value="${esc(st.hospitalName)}"></div>
+          <div class="field"><label>القسم</label><input name="hospitalUnit" value="${esc(st.hospitalUnit)}"></div></div>
+          <p class="muted tiny">صورة الترويسة والتذييل في التقرير المطبوع هي صور المستشفى الاصلية.</p></div>
+        <div class="card"><h2>كتابة التقارير</h2><div class="grid">
+          <div class="field"><label>الخط الافتراضي</label><select name="editorFont">${FONTS.map(f => `<option ${f === st.editorFont ? 'selected' : ''}>${f}</option>`).join('')}</select></div>
+          <div class="field"><label>حجم الخط (px)</label><input name="editorFontSize" type="number" min="11" max="28" value="${esc(st.editorFontSize)}"></div>
+          <div class="field"><label>لغة/اتجاه التقرير الافتراضي</label><select name="editorLang"><option value="en" ${st.editorLang !== 'ar' ? 'selected' : ''}>انكليزي (LTR)</option><option value="ar" ${st.editorLang === 'ar' ? 'selected' : ''}>عربي (RTL)</option></select></div>
+          <div class="field"><label>الحفظ التلقائي كل (ثانية، 0 = ايقاف)</label><input name="autosaveSec" type="number" min="0" max="600" value="${esc(st.autosaveSec)}"></div>
+          <div class="field"><label>الحد الادنى لكلمات التقرير</label><input name="minReportWords" type="number" min="0" value="${esc(st.minReportWords)}"></div>
+          <div class="field"><label>تخطيط المحرر</label><select name="editorLayout"><option value="3col" ${st.editorLayout === '3col' ? 'selected' : ''}>ثلاثة اقسام</option><option value="2col" ${st.editorLayout === '2col' ? 'selected' : ''}>المحرر + المساعد</option><option value="1col" ${st.editorLayout === '1col' ? 'selected' : ''}>المحرر فقط</option></select></div>
+          <label class="chk"><input type="checkbox" name="spellcheck" ${st.spellcheck !== false ? 'checked' : ''}> المدقق الاملائي الطبي</label>
+          <label class="chk"><input type="checkbox" name="browserSpellcheck" ${st.browserSpellcheck ? 'checked' : ''}> تفعيل مدقق المتصفح ايضاً</label>
+          <label class="chk"><input type="checkbox" name="qualityBeforePrint" ${st.qualityBeforePrint !== false ? 'checked' : ''}> مراجعة الجودة قبل الطباعة</label>
+          <label class="chk"><input type="checkbox" name="pageNumbers" ${st.pageNumbers !== false ? 'checked' : ''}> ترقيم الصفحات عند الطباعة</label>
+        </div></div>
+        <div class="card"><h2>المحاسبة</h2><div class="grid">
+          <div class="field"><label>الفترة المحاسبية الحالية</label><input readonly value="${esc(Acct.periodName(curPeriod()))} (${curPeriod()})"></div>
+          <div class="field"><label>الترقيم الشهري</label><input readonly value="يبدأ من 1 لكل شهر — PID دائم بصيغة YYMMnnn"></div>
+          <div class="field"><label>صلاحية الاغلاق واعادة الفتح</label><input readonly value="المدير (Admin) فقط، مع تسجيل في سجل التدقيق"></div>
+          <label class="chk"><input type="checkbox" name="trackPayments" ${st.trackPayments ? 'checked' : ''}> تسجيل المبالغ المستلمة فعلياً (الدفعات والمتبقي)</label>
+          <label class="chk"><input type="checkbox" name="allowReportsInClosedPeriod" ${st.allowReportsInClosedPeriod !== false ? 'checked' : ''}> السماح باكمال نص التقارير في الاشهر المغلقة</label>
+        </div></div>
+        <div class="card"><h2>الأرشيف والنسخ الاحتياطي</h2><div class="grid">
+          <div class="field"><label>عدد النسخ الاحتياطية المحفوظة داخل المتصفح</label><input name="keepBackups" type="number" min="3" max="200" value="${esc(st.keepBackups)}"></div>
+          <div class="field"><label>فاصل ملفات CSV</label><select name="csvDelimiter"><option value="," ${st.csvDelimiter !== ';' ? 'selected' : ''}>فاصلة ,</option><option value=";" ${st.csvDelimiter === ';' ? 'selected' : ''}>فاصلة منقوطة ;</option></select></div>
+          <label class="chk"><input type="checkbox" name="autoDownloadBackupOnClose" ${st.autoDownloadBackupOnClose !== false ? 'checked' : ''}> تنزيل ملف النسخة الاحتياطية تلقائياً عند اغلاق الشهر</label>
+          <label class="chk"><input type="checkbox" name="membersViewArchive" ${st.membersViewArchive !== false ? 'checked' : ''}> السماح للمستخدمين (Member) بعرض الأرشيف</label>
+          <p class="muted tiny">الأرشيفات الشهرية لا تحذف تلقائياً ابداً. نسخ الاغلاق والترحيل مثبتة ولا تحذف عند تدوير النسخ.</p>
+        </div></div>
+        <div class="actions"><button class="btn">حفظ الاعدادات</button></div>
+      </form>`;
+      $('#sf2').onsubmit = async e => {
+        e.preventDefault(); const f = e.target;
+        for (const k of ['hospitalName', 'hospitalUnit', 'editorFont', 'editorLang', 'editorLayout', 'csvDelimiter']) await saveSetting(k, f[k].value);
+        for (const k of ['editorFontSize', 'autosaveSec', 'minReportWords', 'keepBackups']) await saveSetting(k, Number(f[k].value) || 0);
+        for (const k of ['spellcheck', 'browserSpellcheck', 'qualityBeforePrint', 'pageNumbers', 'trackPayments', 'allowReportsInClosedPeriod', 'autoDownloadBackupOnClose', 'membersViewArchive']) await saveSetting(k, f[k].checked);
+        toast('تم حفظ الاعدادات بنجاح');
+      };
       $('#sf').onsubmit = async e => {
         e.preventDefault(); const f = e.target;
         const arr = n => f[n].value.split('\n').map(s => s.trim()).filter(Boolean);
@@ -1564,6 +2593,11 @@
           <span class="badge ${on ? 'fb' : 'local'}">${on ? 'Firebase (سحابي + نسخة محلية)' : 'محلي فقط (على هذا الجهاز)'}</span>
         </div>
         ${DB.firebaseError ? `<p style="color:var(--red)">خطأ الاتصال: ${esc(DB.firebaseError)}</p>` : ''}
+        ${on ? `<div class="kv"><span>الاتصال</span><b>${DB.sync.online ? 'متصل' : 'غير متصل (التغييرات محفوظة محلياً وترسل لاحقاً)'}</b></div>
+          <div class="kv"><span>تغييرات بانتظار الارسال</span><b>${DB.sync.pending}</b></div>
+          <div class="kv"><span>آخر مزامنة</span><b>${DB.sync.lastSync ? fmtTs(DB.sync.lastSync.replace('Z', '').slice(0, 19)) : '—'}</b></div>
+          <div class="kv"><span>تعارضات تم منعها</span><b>${DB.sync.conflicts}</b></div>` : ''}
+        <p class="muted tiny">تتم مزامنة كل البيانات (المرضى، الاشهر والأرشيف، القاموس…) عدا النسخ الاحتياطية المحفوظة محلياً. لا تكتب بيانات اقدم فوق بيانات احدث: يقارن النظام وقت التعديل لكل سجل.</p>
         <p class="muted">لتفعيل المزامنة بين عدة اجهزة: انشئ مشروع Firebase، فعل Firestore و Anonymous sign-in، ثم الصق اعدادات تطبيق الويب (firebaseConfig) هنا.</p>
         <div class="field"><label>firebaseConfig (JSON)</label>
           <textarea id="fbc" class="code" placeholder='{"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'>${cfg.config ? esc(JSON.stringify(cfg.config, null, 2)) : ''}</textarea></div>
@@ -1583,54 +2617,163 @@
       };
       const off = $('#fb-off'); if (off) off.onclick = () => { DB.setBackendConfig({ ...cfg, backend: 'local' }); location.reload(); };
       const up = $('#fb-up'); if (up) up.onclick = async () => {
-        const ok = await showModal({ title: 'رفع البيانات الى Firebase', message: 'رفع كل البيانات المحلية الى Firebase؟ السجلات بنفس الرقم ستستبدل.', confirmText: 'رفع الان' });
+        const ok = await showModal({ title: 'رفع البيانات الى Firebase', message: 'رفع البيانات المحلية الى Firebase؟ يتم رفع السجلات الجديدة او الاحدث فقط؛ السجلات الاحدث في السحابة لا تستبدل.', confirmText: 'رفع الان' });
         if (!ok) return;
-        up.disabled = true; const c = await DB.copy(DB.LocalAdapter, DB.FirebaseAdapter);
-        toast(`تم الرفع: ${c.patients} مريض، ${c.users} مستخدم`); up.disabled = false;
+        up.disabled = true;
+        try { const c = await DB.copy(DB.LocalAdapter, DB.FirebaseAdapter); toast(`تم الرفع: ${c.patients} مريض، ${c.monthlyArchives || 0} أرشيف — تم تجاوز ${c.skippedNewerOnTarget} سجل احدث في السحابة`); }
+        catch (e) { toast(errMsg(e), 'err'); } up.disabled = false;
       };
       const down = $('#fb-down'); if (down) down.onclick = async () => {
-        down.disabled = true; const c = await DB.copy(DB.FirebaseAdapter, DB.LocalAdapter);
-        toast(`تم التنزيل: ${c.patients} مريض`); down.disabled = false;
+        down.disabled = true;
+        try { const c = await DB.copy(DB.FirebaseAdapter, DB.LocalAdapter); toast(`تم التنزيل: ${c.patients} مريض — تم تجاوز ${c.skippedNewerOnTarget} سجل احدث على الجهاز`); }
+        catch (e) { toast(errMsg(e), 'err'); } down.disabled = false;
       };
     },
 
     async backup(el) {
+      const list = (await DB.all('backups')).sort((x, y) => y.CreatedAt.localeCompare(x.CreatedAt));
+      const kb = n => `${Math.round(n / 1024).toLocaleString()} KB`;
       el.innerHTML = `
         <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">
           <div class="card">
-            <h2>تصدير نسخة احتياطية</h2>
-            <p class="muted">احفظ نسخة احتياطية بشكل دوري (البيانات المحلية محفوظة داخل المتصفح على هذا الجهاز فقط).</p>
-            <div class="actions"><button class="btn" id="exp">تنزيل نسخة احتياطية كاملة (JSON)</button></div>
+            <h2>نسخة احتياطية جديدة</h2>
+            <p class="muted">نسخة كاملة لكل البيانات (المرضى، التقارير، المستخدمين، الاعدادات، الاشهر والأرشيف، القاموس). تحفظ في سجل النسخ وتنزل كملف. النسخة المطابقة لآخر نسخة لا تكرر.</p>
+            <div class="actions"><button class="btn" id="exp">انشاء وتنزيل نسخة احتياطية (JSON)</button></div>
           </div>
           <div class="card">
-            <h2>استيراد نسخة احتياطية</h2>
-            <p class="muted">يقبل ملف النسخة الاحتياطية او الملف المحول من قاعدة Access بصيغة JSON.</p>
-            <div class="actions">
-              <label class="btn ghost">دمج مع البيانات الحالية<input type="file" id="imp-merge" accept=".json" hidden></label>
-              <label class="btn red">استبدال كل البيانات<input type="file" id="imp-rep" accept=".json" hidden></label>
-            </div>
+            <h2>استرجاع / استيراد</h2>
+            <p class="muted">يقبل النسخة الاحتياطية، ملف Access المحول، او ملف أرشيف شهري. ستظهر معاينة قبل تطبيق اي تغيير.</p>
+            <div class="actions"><label class="btn ghost">اختيار ملف…<input type="file" id="imp-file" accept=".json" hidden></label></div>
           </div>
-        </div>`;
+        </div>
+        <div id="imp-preview"></div>
+        <div class="card"><h2>سجل النسخ الاحتياطية (${list.length}) <span class="muted tiny">— محفوظة داخل هذا المتصفح</span></h2>
+          <div class="table-wrap"><table class="list"><thead><tr><th>التاريخ</th><th>السبب</th><th>بواسطة</th><th>المحتوى</th><th>الحجم</th><th></th></tr></thead><tbody>
+          ${list.map(b => `<tr><td class="num tiny">${fmtTs(b.CreatedAt.replace('Z', '').slice(0, 19))}</td><td>${esc(b.Reason)} ${b.Pinned ? '<span class="badge">مثبتة</span>' : ''}</td><td>${esc(b.CreatedBy)}</td>
+            <td class="tiny">${(b.Counts && b.Counts.patients) || 0} مريض · ${(b.Counts && b.Counts.monthlyArchives) || 0} أرشيف</td><td class="num tiny">${kb(b.Size)}</td>
+            <td class="actions-cell"><button class="btn small ghost" data-bdl="${b.id}">تنزيل</button><button class="btn small soft" data-brs="${b.id}">استرجاع…</button>
+            ${b.Pinned ? '' : `<button class="btn small red" data-bdel="${b.id}">حذف</button>`}</td></tr>`).join('') || '<tr><td colspan="6" class="empty-state">لا توجد نسخ بعد</td></tr>'}
+          </tbody></table></div></div>`;
       $('#exp').onclick = async () => {
-        const data = { app: 'report-writer', version: 1, exported: new Date().toISOString() };
-        for (const s of Object.keys(DB.STORES)) data[s] = await DB.all(s);
-        download(`report-writer-backup_${today()}.json`, JSON.stringify(data), 'application/json');
-        toast('تم تنزيل النسخة الاحتياطية');
+        const r = await createBackup('نسخة يدوية', { download: true });
+        toast(r.duplicate ? 'لا توجد تغييرات منذ آخر نسخة — تم تنزيل النسخة الموجودة' : 'تم انشاء وتنزيل النسخة الاحتياطية');
+        routes.admin('backup');
       };
-      $('#imp-merge').onchange = e => importBackup(e.target.files[0], false);
-      $('#imp-rep').onchange = async e => {
-        const file = e.target.files[0]; if (!file) return;
-        const ok = await showModal({
-          title: 'استبدال كل البيانات',
-          message: 'سيتم حذف كل البيانات الحالية واستبدالها بمحتوى الملف المختار. هل تريد المتابعة؟',
-          confirmText: 'نعم، استبدال الكل',
-          danger: true,
-        });
-        if (ok) importBackup(file, true);
-        e.target.value = '';
-      };
+      $('#imp-file').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) previewImport(f.name, await f.text()); };
+      $$('[data-bdl]', el).forEach(b => { b.onclick = async () => { const r = await DB.get('backups', b.dataset.bdl); download(`report-writer-backup_${r.CreatedAt.slice(0, 19).replace(/[:T]/g, '-')}.json`, r.Data, 'application/json'); }; });
+      $$('[data-brs]', el).forEach(b => { b.onclick = async () => { const r = await DB.get('backups', b.dataset.brs); previewImport(`نسخة ${fmtTs(r.CreatedAt.replace('Z', '').slice(0, 19))}`, r.Data); }; });
+      $$('[data-bdel]', el).forEach(b => { b.onclick = async () => {
+        const ok = await showModal({ title: 'حذف نسخة احتياطية', message: 'حذف هذه النسخة من سجل النسخ؟', confirmText: 'حذف', danger: true });
+        if (ok) { await DB.del('backups', b.dataset.bdel); routes.admin('backup'); } }; });
     },
   };
+
+  /* ================= Import with preview, validation and newer-wins merge ================= */
+  function validateBackup(data) {
+    if (!data || typeof data !== 'object') throw new Error('الملف ليس JSON صالحاً');
+    if (data.app === 'report-writer-archive') return 'archive';
+    if (!Array.isArray(data.patients)) throw new Error('لا يحتوي الملف على قائمة مرضى (patients)');
+    for (const [s, k] of Object.entries(DB.STORES)) {
+      if (data[s] === undefined) continue;
+      if (!Array.isArray(data[s])) throw new Error(`الجزء ${s} ليس قائمة`);
+      const bad = data[s].filter(r => !r || r[k] === undefined || r[k] === null || r[k] === '');
+      if (bad.length) throw new Error(`${bad.length} سجل في ${s} بدون مفتاح ${k}`);
+    }
+    return 'backup';
+  }
+  async function analyseImport(data) {
+    const res = [];
+    for (const [s, k] of Object.entries(DB.STORES)) {
+      if (DB.LOCAL_ONLY.has(s) || !Array.isArray(data[s])) continue;
+      const cur = new Map((await DB.all(s)).map(r => [String(r[k]), r]));
+      const st = { store: s, total: data[s].length, added: 0, same: 0, newer: 0, older: 0 };
+      for (const r of data[s]) {
+        const c = cur.get(String(r[k]));
+        if (!c) st.added++;
+        else if (JSON.stringify(c) === JSON.stringify(r)) st.same++;
+        else if ((r._updatedAt || '') > (c._updatedAt || '') || (!r._updatedAt && !c._updatedAt)) st.newer++;
+        else st.older++;
+      }
+      st.existing = cur.size;
+      res.push(st);
+    }
+    return res;
+  }
+  const STORE_AR = { patients: 'المرضى', users: 'المستخدمين', audit: 'سجل الدخول', settings: 'الاعدادات', monthlyArchives: 'الأرشيف الشهري', accountingPeriods: 'الفترات المحاسبية', sequenceCounters: 'عدادات الترقيم', activityLog: 'سجل التدقيق', dictionaryWords: 'كلمات القاموس', dictionaryCorrections: 'التصحيحات', medicalTerms: 'المصطلحات الطبية', userDictionary: 'قواميس المستخدمين', learningStatistics: 'احصائيات التعلم', reportQualityHistory: 'سجل جودة التقارير' };
+
+  async function applyImport(data, mode) {
+    const counts = {};
+    for (const [s, k] of Object.entries(DB.STORES)) {
+      if (DB.LOCAL_ONLY.has(s) || !Array.isArray(data[s])) continue;
+      let rows = s === 'patients' ? data[s].map(p => ({ ...p, PID: Number(p.PID), RTXT: sanitize(p.RTXT || '') })) : data[s];
+      if (mode === 'replace') { await DB.clear(s); }
+      else {
+        const cur = new Map((await DB.all(s)).map(r => [String(r[k]), r]));
+        rows = rows.filter(r => { const c = cur.get(String(r[k])); return !c || ((r._updatedAt || '') > (c._updatedAt || '') || (!r._updatedAt && !c._updatedAt)) && JSON.stringify(c) !== JSON.stringify(r); });
+      }
+      if (rows.length) await DB.bulkPut(s, rows);
+      counts[s] = rows.length;
+    }
+    await loadSettings();
+    if ((S.settings.schemaVersion || 1) < 2) { try { await runMigrations(); } catch (e) { toast(errMsg(e), 'err'); } }
+    else await Acct.migratePatients(S.user ? S.user.UserName : 'import');  // number any legacy records that came in
+    await reloadDictionary().catch(() => {});
+    await refreshNavBadge();
+    return counts;
+  }
+
+  async function restoreArchive(data) {
+    const arch = data.archive;
+    if (!arch || !arch.ArchiveID || !Array.isArray(arch.Snapshot)) throw new Error('ملف أرشيف غير صالح');
+    if (!(await Acct.verifyArchive(arch))) throw new Error('بصمة الأرشيف لا تطابق محتواه — الملف معدل او تالف');
+    let addedPatients = 0;
+    if (!(await DB.get('monthlyArchives', arch.ArchiveID))) await DB.put('monthlyArchives', arch);
+    for (const p of data.patients || []) if (!(await DB.get('patients', Number(p.PID)))) { await DB.put('patients', { ...p, PID: Number(p.PID), RTXT: sanitize(p.RTXT || '') }); addedPatients++; }
+    if (!(await Acct.getPeriod(arch.PeriodKey)) && data.period) await DB.put('accountingPeriods', data.period);
+    await Acct.log({ user: S.user.UserName, action: 'Archive restored', period: arch.PeriodKey, recordId: arch.ArchiveID, description: `اضيف ${addedPatients} مريض غير موجود (لم يستبدل اي سجل)` });
+    return addedPatients;
+  }
+
+  async function previewImport(name, text) {
+    const box = $('#imp-preview');
+    let data, kind;
+    try { data = JSON.parse(text); kind = validateBackup(data); }
+    catch (e) { box.innerHTML = `<div class="alert err">${ICO.lock}<div><b>تعذر قراءة الملف</b><br>${esc(errMsg(e))}</div></div>`; return; }
+    if (kind === 'archive') {
+      const a = data.archive;
+      box.innerHTML = `<div class="card"><h2>معاينة أرشيف: ${esc(a.PeriodName)} (نسخة ${a.SnapshotVersion})</h2>
+        <p>${a.RecordCount} سجل · المفوتر ${money(a.TotalRevenue)} · اغلق ${fmtDate(String(a.ClosedAt).slice(0, 10))} بواسطة ${esc(a.ClosedBy)}</p>
+        <p class="muted tiny">سيضاف الأرشيف والمرضى غير الموجودين فقط. لن يستبدل اي سجل حالي.</p>
+        <div class="actions"><button class="btn" id="imp-arch">استرجاع الأرشيف</button><button class="btn ghost" id="imp-cancel">الغاء</button></div></div>`;
+      $('#imp-cancel').onclick = () => { box.innerHTML = ''; };
+      $('#imp-arch').onclick = async () => { try { const n = await restoreArchive(data); toast(`تم استرجاع الأرشيف (+${n} مريض)`); routes.admin('backup'); } catch (e) { toast(errMsg(e), 'err'); } };
+      return;
+    }
+    const stats = await analyseImport(data);
+    box.innerHTML = `<div class="card"><h2>معاينة الاستيراد: ${esc(name)}</h2>
+      <p class="tiny muted">${data.exported ? `تاريخ التصدير ${esc(String(data.exported).slice(0, 19).replace('T', ' '))} · ` : ''}نسخة المخطط ${esc(data.schemaVersion || data.version || 1)}</p>
+      <div class="table-wrap"><table class="list"><thead><tr><th>البيانات</th><th>في الملف</th><th>حالياً</th><th>جديدة</th><th>مطابقة</th><th>احدث في الملف</th><th>اقدم في الملف</th></tr></thead><tbody>
+      ${stats.map(x => `<tr><td>${STORE_AR[x.store] || x.store}</td><td class="num">${x.total}</td><td class="num">${x.existing}</td><td class="num ok-txt">${x.added}</td><td class="num muted">${x.same}</td><td class="num">${x.newer}</td><td class="num warn-txt">${x.older}</td></tr>`).join('')}
+      </tbody></table></div>
+      <p class="tiny">الدمج: يضيف السجلات الجديدة ويحدث الاقدم فقط؛ السجلات الاحدث على هذا الجهاز لا تستبدل. الاستبدال الكامل: يحذف البيانات الحالية (بعد اخذ نسخة احتياطية تلقائية) ويضع محتوى الملف.</p>
+      <div class="actions"><button class="btn" id="imp-merge">دمج (الاحدث يبقى)</button><button class="btn red" id="imp-replace">استبدال كامل…</button><button class="btn ghost" id="imp-cancel">الغاء</button></div></div>`;
+    $('#imp-cancel').onclick = () => { box.innerHTML = ''; };
+    const run = async mode => {
+      try {
+        const bk = await createBackup(`تلقائية قبل ${mode === 'replace' ? 'الاستبدال' : 'الدمج'} من ${name}`, { pinned: mode === 'replace' });
+        const c = await applyImport(data, mode);
+        await Acct.log({ user: S.user ? S.user.UserName : 'setup', action: 'Backup restored', description: `${mode === 'replace' ? 'استبدال كامل' : 'دمج'} من ${name} — مرضى ${c.patients || 0} — نسخة قبلها ${bk.id}` });
+        toast(`تم ${mode === 'replace' ? 'الاستبدال' : 'الدمج'}: ${c.patients || 0} مريض`);
+        if (S.user) routes.admin('backup'); else render();
+      } catch (e) { toast('فشل الاستيراد: ' + errMsg(e), 'err'); }
+    };
+    $('#imp-merge').onclick = () => run('merge');
+    $('#imp-replace').onclick = async () => {
+      const ok = await showModal({ title: 'استبدال كل البيانات', message: 'سيتم حذف كل البيانات الحالية ووضع محتوى الملف مكانها. ستؤخذ نسخة احتياطية مثبتة قبل ذلك. متابعة؟', confirmText: 'نعم، استبدال الكل', danger: true });
+      if (ok) run('replace');
+    };
+    box.scrollIntoView({ behavior: 'smooth' });
+  }
 
   function parseConfig(text) {
     const body = (text.match(/\{[\s\S]*\}/) || [''])[0];
@@ -1639,21 +2782,15 @@
     catch (e) { return null; }
   }
 
-  async function importBackup(file, replace) {
+  async function importBackup(file) {
     if (!file) return;
     try {
       const data = JSON.parse(await file.text());
-      if (!Array.isArray(data.patients)) throw new Error('ملف غير صالح');
-      for (const s of Object.keys(DB.STORES)) {
-        if (!Array.isArray(data[s])) continue;
-        if (replace) await DB.clear(s);
-        const rows = s === 'patients' ? data[s].map(p => ({ ...p, PID: Number(p.PID), RTXT: sanitize(p.RTXT || '') })) : data[s];
-        await DB.bulkPut(s, rows);
-      }
-      await loadSettings();
-      await refreshNavBadge();
-      toast(`تم الاستيراد: ${data.patients.length} مريض، ${(data.users || []).length} مستخدم`);
-    } catch (e) { toast('فشل الاستيراد: ' + e.message, 'err'); }
+      if (validateBackup(data) !== 'backup') throw new Error('اختر ملف نسخة احتياطية كاملة');
+      const c = await applyImport(data, 'merge');
+      await Acct.log({ user: 'setup', action: 'Backup restored', description: `استيراد اولي: ${c.patients || 0} مريض` });
+      toast(`تم الاستيراد: ${c.patients || 0} مريض، ${c.users || 0} مستخدم`);
+    } catch (e) { toast('فشل الاستيراد: ' + errMsg(e), 'err'); }
   }
 
   /* ================= Printing (Preserved Official Layouts) ================= */
@@ -1676,31 +2813,78 @@
     return `<div class="doc report">
       <img class="hdr" src="${IMG.header}" alt="">
       ${infoTable(p)}
-      <div class="body-pad"><div class="rtxt">${sanitize(p.RTXT)}</div>
+      <div class="body-pad"><div class="rtxt" style="font-family:'${esc(S.settings.editorFont || 'Times New Roman')}';font-size:${Math.round((+S.settings.editorFontSize || 16) * 0.9 * 10) / 10}px">${sanitize(p.RTXT)}</div>
       <div class="sign">${esc(S.settings.signature).replace(/\n/g, '<br>')}</div></div>
       <img class="ftr" src="${IMG.footer}" alt="">
     </div>`;
   }
-  const printReport = p => printDoc(reportHTML(p), '@page { size: A4; margin: 8mm 8mm 8mm 8mm; }');
+  const pageNumberCss = () => (S.settings.pageNumbers !== false ? '@bottom-center { content: counter(page) " / " counter(pages); font: 9pt Tahoma, Arial, sans-serif; color: #555; }' : '');
+  const printReport = p => printDoc(reportHTML(p), `@page { size: A4; margin: 8mm 8mm 10mm 8mm; ${pageNumberCss()} }`);
 
-  function printReceipt(p) {
+  function receiptHTML(p) {
     const st = S.settings;
     const html = `<div class="doc receipt-doc">
       <img class="hdr" src="${IMG.header}" alt="">
       <div class="receipt-title">وصل تسجيل المريض</div>
       <table class="info receipt">
-        <tr><td class="k">التسلسل</td><td><b>${esc(p.PID)}</b></td><td class="k">التاريخ</td><td>${fmtDate(p.DT)} ${nowTime().slice(0, 5)}</td></tr>
+        <tr><td class="k">الرقم الشهري</td><td><b class="big-no">${esc(p.MonthlyNumber ?? '-')}</b> <small>(${esc(p.PeriodKey ? Acct.periodName(p.PeriodKey) : '')})</small></td><td class="k">التسلسل</td><td><b>${esc(p.PID)}</b></td></tr>
+        <tr><td class="k">التاريخ</td><td colspan="3">${fmtDate(p.DT)} ${p.CreatedAt ? new Date(p.CreatedAt).toTimeString().slice(0, 5) : ''}</td></tr>
         <tr><td class="k">اسم المريض</td><td>${esc(p.PName)}</td><td class="k">العمر</td><td>${esc(p.PAGE)}</td></tr>
         <tr><td class="k">اسم الطبيب</td><td>${esc(p.Dname)}</td><td class="k">رقم الهاتف</td><td dir="ltr" style="text-align:right">${esc(p.PHONE)}</td></tr>
         <tr><td class="k">نوع الفحص</td><td>${esc(p.TestType)}</td><td class="k">الصبغة</td><td>${esc(contrastLabel(p.Contrast))}</td></tr>
-        <tr><td class="k">المبلغ</td><td><b>${esc(p.PRICE)} ${esc(st.currency)}</b></td><td class="k">المستخدم</td><td>${esc(p.NUSER)}</td></tr>
+        <tr><td class="k">المبلغ</td><td><b>${esc(p.PRICE)} ${esc(st.currency)}</b>${st.trackPayments && p.PAID !== '' && p.PAID != null ? ` <small>(المستلم ${esc(p.PAID)})</small>` : ''}</td><td class="k">المستخدم</td><td>${esc(p.NUSER)}</td></tr>
         ${p.Notess ? `<tr><td class="k">الملاحظات</td><td colspan="3">${esc(p.Notess)}</td></tr>` : ''}
       </table>
       <div class="thanks">${esc(st.receiptThanks)}</div>
       <img class="ftr" src="${IMG.footer}" alt="">
     </div>`;
-    return printDoc(html, '@page { size: A5 portrait; margin: 6mm; }');
+    return html;
   }
+  const RECEIPT_PAGE = '@page { size: A5 portrait; margin: 6mm; }';
+  const printReceipt = p => printDoc(receiptHTML(p), RECEIPT_PAGE);
+  const printAllReceipts = rows => {
+    if (!rows.length) return toast('لا توجد سجلات', 'err');
+    return printDoc(rows.map(receiptHTML).join('<div class="page-break"></div>'), RECEIPT_PAGE);
+  };
+
+  /* Financial statement / monthly closing statement (A4) */
+  function printStatement({ title, range, sum, kind, arch }) {
+    const st = S.settings;
+    const tbl = (t, m) => {
+      const e = Object.entries(m || {}).sort((a, b) => b[1].s - a[1].s);
+      return `<h4>${t}</h4><table><thead><tr><th>البند</th><th>العدد</th><th>المبلغ (${esc(st.currency)})</th></tr></thead><tbody>
+        ${e.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.n}</td><td>${money(v.s)}</td></tr>`).join('') || '<tr><td colspan="3">—</td></tr>'}</tbody></table>`;
+    };
+    const html = `<div class="doc listing statement">
+      <img class="hdr" src="${IMG.header}" alt="" style="max-height:30mm;object-fit:contain">
+      <h2 class="st-title">${esc(title)}</h2>
+      <table class="st-meta"><tbody>
+        <tr><td class="k">الجهة</td><td>${esc(st.hospitalName)} — ${esc(st.hospitalUnit)}</td><td class="k">الفترة / المدى</td><td>${esc(range)}</td></tr>
+        ${kind === 'closing' && arch ? `<tr><td class="k">تاريخ الاغلاق</td><td>${fmtTs(arch.ClosedAt.replace('Z', '').slice(0, 19))}</td><td class="k">اغلق بواسطة</td><td>${esc(arch.ClosedBy)}</td></tr>
+        <tr><td class="k">نسخة اللقطة</td><td>${arch.SnapshotVersion} (${arch.RecordCount} سجل)</td><td class="k">البصمة SHA-256</td><td class="hash">${esc(arch.SnapshotHash)}</td></tr>` : ''}
+        <tr><td class="k">تاريخ الطباعة</td><td>${fmtDate(today())} ${nowTime()}</td><td class="k">طبع بواسطة</td><td>${esc(S.user.UserName)}</td></tr>
+      </tbody></table>
+      <h4>المجاميع</h4>
+      <table><tbody>
+        <tr><td class="k">عدد الفحوصات</td><td>${sum.TotalExaminations}</td><td class="k">عدد المرضى</td><td>${sum.TotalPatients}</td></tr>
+        <tr><td class="k">تقارير مكتملة</td><td>${sum.CompletedReports}</td><td class="k">تقارير معلقة</td><td>${sum.PendingReports}</td></tr>
+        <tr><td class="k">مبلغ MRI</td><td>${money(sum.TotalMRI)}</td><td class="k">مبلغ CT</td><td>${money(sum.TotalCT)}</td></tr>
+        <tr><td class="k">اجمالي المبلغ المفوتر</td><td><b>${money(sum.TotalRevenue)} ${esc(st.currency)}</b></td><td class="k">معدل الفحص</td><td>${money(sum.AverageRevenue)}</td></tr>
+        ${sum.TotalCollected != null ? `<tr><td class="k">المستلم فعلياً</td><td>${money(sum.TotalCollected)}</td><td class="k">المتبقي</td><td>${money(sum.OutstandingBalance)}</td></tr>`
+          : '<tr><td colspan="4" class="note">المبالغ اعلاه مبالغ مفوترة حسب اسعار الفحوصات؛ المبالغ المستلمة نقداً غير مسجلة في النظام.</td></tr>'}
+      </tbody></table>
+      <div class="st-grid">
+        <div>${tbl('حسب نوع الفحص والصبغة', sum.RevenueBreakdown.byTypeContrast)}</div>
+        <div>${tbl('حسب الصبغة', sum.RevenueBreakdown.byContrast)}</div>
+        <div>${tbl('حسب الفاحص', sum.OperatorBreakdown)}</div>
+        <div>${tbl('حسب الطبيب المحول', sum.DoctorBreakdown)}</div>
+      </div>
+      <div class="st-sign"><div>توقيع المدير<br><br>..............................<br>${kind === 'closing' && arch ? esc(arch.ClosedBy) : ''}</div><div>توقيع المحاسب<br><br>..............................</div><div>الختم</div></div>
+    </div>`;
+    return printDoc(html, `@page { size: A4; margin: 10mm; ${pageNumberCss()} }`);
+  }
+
+
 
   function printList(rows, cols, L) {
     const total = rows.reduce((s, p) => s + (+p.PRICE || 0), 0);
@@ -1720,10 +2904,18 @@
     try { await DB.init(); } catch (e) { view().innerHTML = `<div class="card">تعذر فتح قاعدة البيانات: ${esc(e.message)}</div>`; return; }
     await loadSettings();
     try {
+      const mig = await runMigrations();
+      if (mig) setTimeout(() => toast(`تمت ترقية قاعدة البيانات بنجاح (${mig.patientsAfter} مريض) مع نسخة استرداد احتياطية`), 600);
+    } catch (e) {
+      console.error(e);
+      S.migrationError = errMsg(e);
+    }
+    try {
       const u = JSON.parse(Store.sget('rw.user', 'null'));
       if (u) { const rec = await DB.get('users', u.UserName); if (rec) S.user = { UserName: rec.UserName, Role: rec.Role }; }
     } catch (e) { /* ignore */ }
-    render();
+    await render();
+    initSpell();
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(console.warn);
   }
   boot();

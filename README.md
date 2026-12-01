@@ -1,72 +1,83 @@
-# كتابة التقارير — Report Writer (PWA)
+# نظام كتابة التقارير — Shifaa Medical Report Writer
 
-This is a rebuild of `ReportWriting.accdb` (Al-Shifa Private Hospital radiology report system) as an offline-first
-Progressive Web App. It is plain HTML, CSS and JS, with no build step.
+This is the radiology reporting and patient accounting system for Al-Shifa Private Hospital. It replaced `ReportWriting.accdb`.
 
-- **Local saving:** data is kept in the browser's IndexedDB on the device and works with no internet.
-- **Installable:** you can install it as an app on Windows, Android or iOS (manifest + service worker).
-- **Firebase ready:** you can switch to Cloud Firestore at any time from *ادوات النظام → Firebase* to sync several devices. Firestore's offline cache keeps it working when the connection drops.
+**The app is a single file, [`report_writing.html`](report_writing.html).** Open it by double-clicking it in Chrome or Edge, or host it to get the installable PWA. It works offline. Data is stored in the browser's IndexedDB, and Firebase/Firestore sync is optional.
 
-## Access → PWA mapping
+## What it does
 
-| Access object | PWA |
+| Area | Features |
 |---|---|
-| Table `PDATA` (patients + report) | store `patients` (key `PID`) |
-| Table `USERS` | store `users` (passwords are kept as salted SHA-256, not plain text) |
-| Table `LoginAudit` | store `audit` |
-| Forms `SysLogin` / `SysLoginCheck` | `#login` (logs successful and failed logins) |
-| Form `SysHOME` | `#home` |
-| Form `DATAIN` (new patient) | `#new`: PID is auto-generated as `YYMM` + sequence (e.g. `2503184`), and the price fills in automatically |
-| Form `EDITE` | `#edit/PID` |
-| Form `WriteReport` | `#write/PID`: rich-text editor, templates, copy from a previous report |
-| Form `TodayReview` / `TodayQuery` | `#today` |
-| Forms `All` / `AllMember` | `#all`: filters, date range, totals, Excel (CSV) and PDF. Members don't see the الفاحص column |
-| Form `SysSEARCH` | `#search`: by name, phone or PID |
-| Forms `SysUserAdd` / `SysUserChange` / `Admin` | `#admin` (users, login log, lists/prices/templates, Firebase, backup) and `#password` |
-| Report `ONCEA4` | A4 report with the hospital header and footer |
-| Reports `REGISTER` / `RegEdite` | A5 patient receipt (وصل تسجيل المريض) |
-| Reports `ALL` / `AllMember` | landscape list printout |
+| Patients | Registration with automatic pricing, validation, duplicate-patient warning, and a monthly number (restarts at 1 every month) next to the permanent PID |
+| Report editor | Three-panel workspace (patient, editor, assistant/A4 preview), fonts and sizes, colours, alignment, indent, lists, per-paragraph RTL/LTR, undo/redo, find and replace, clean paste, word/character/paragraph counts, autosave, full-screen mode, keyboard shortcuts (Ctrl+S/P/F/H/Y, Ctrl+. opens the correction menu) |
+| Writing assistant | Offline medical spell-checking with red/orange/dotted underlines and a right-click correction menu. Also checks spacing and punctuation, repeated words and sentences, empty sections, `**` placeholders, unfinished sentences, short reports, inconsistent terminology and possibly contradictory statements. Nothing is changed without a click, and there is a final review before printing |
+| Medical dictionary | Bundled SCOWL English list (73k words), a radiology lexicon (~1,400 terms) and known misspellings. Learns from saved reports and from accepted corrections. Learned words wait for admin approval and frequency alone never approves a word. Admins can search, add, edit, delete, approve and reject entries, import/export, see the most frequent words, view correction history, review personal dictionaries, re-learn and reset |
+| Accounting | Daily, monthly and annual summaries, plus comparison of two months. Breakdowns by exam, contrast, operator and doctor. Printable statements and CSV export. Amounts are **billed** amounts; payments received are recorded only if you turn on "تسجيل المبالغ المستلمة" |
+| Month closing & archive | Manual closure with pre-close checks and a summary to confirm. An automatic backup is taken first, then a SHA-256-sealed snapshot is saved and verified. The month becomes read-only and the next month starts. Reopening is audited and requires a reason; closing again creates a new snapshot version. Archive pages show the summary, patients, reports and receipts, a "changed since closing" diff, a printable statement, and CSV/JSON export |
+| Audit & backups | Activity log (month opened/closed/reopened, snapshots, financial corrections, record edits, exports and restores). Backup history inside the browser that skips identical backups. Import shows a preview and validates the file; merging keeps the newer record; full replace takes an automatic backup first |
+| Firebase | Every store syncs. Monthly numbers are allocated in a Firestore transaction. Saves check record revisions so a stale copy can't overwrite a newer one. Uploads and downloads skip records that are newer on the target. A badge shows connected / offline / syncing |
 
-## Running it
+## Database (IndexedDB `report-writer`, version 2)
 
-- **As an installable PWA (recommended):** host the folder on any HTTPS static host, such as Firebase Hosting, GitHub Pages or Netlify, or run it on `localhost`. Then open it and choose "Install app".
-  ```bash
-  python3 -m http.server 8080
-  ```
-- **As a local HTML file:** open `index.html` directly. Everything works except the offline install, because service workers need http(s).
+The upgrade from v1 only **adds** stores, so existing records are never cleared:
+`monthlyArchives, accountingPeriods, sequenceCounters, activityLog, dictionaryWords, dictionaryCorrections, medicalTerms, userDictionary, learningStatistics, reportQualityHistory, backups (local only)`.
 
-On first run, the app asks you to create an admin account, or you can import a backup.
+On first start with old data, the migration:
+1. takes a pinned recovery backup (shown under ادوات النظام ← النسخ الاحتياطي)
+2. sets `PeriodKey` from the exam date, and `MonthlyNumber` from the last 3 digits of the old `YYMMnnn` PID, so old numbers are kept
+3. seeds the medical terms and learns from the existing reports
+4. checks that the record counts match, records the result in `settings.migrationLog`, and runs only once
 
-## Moving the existing Access data
+If the check fails, the app keeps working on the untouched data and shows the error.
 
-```bash
-sudo apt install mdbtools
-python3 tools/accdb_to_json.py ReportWriting.accdb reportwriting-backup.json
+## Development
+
+```
+src/shell.html  styles.css  styles-v2.css      layout & styles
+src/db.js                                       storage layer (IndexedDB / Firestore)
+src/lexicon.js  spell.js                        medical vocabulary, spelling & quality engine, dictionary/learning
+src/accounting.js                               periods, numbering, closing, snapshots, summaries
+src/app.js                                      screens
+src/assets/  src/data/en-words.txt.gz          images, compressed word list
 ```
 
-Then go to *ادوات النظام → النسخ الاحتياطي → دمج* and choose the JSON file. All patients, reports, users (with their existing passwords) and the login history are imported.
-Don't commit that JSON file; `.gitignore` already excludes `migration/`.
-
-## Enabling Firebase
-
-1. Create a project at console.firebase.google.com and add a **Web app**.
-2. Turn on **Firestore Database** and **Authentication → Anonymous**.
-3. Publish `firebase/firestore.rules`.
-4. In the app, open *ادوات النظام → Firebase*, paste the `firebaseConfig` and click **حفظ وتفعيل Firebase**.
-5. Click **رفع البيانات المحلية الى Firebase** once to upload the existing local data.
-
-Collections: `patients`, `users`, `audit`, `settings`. An optional prefix lets several clinics share one project.
-Optional hosting:
+Rebuild the single file:
 ```bash
-npm i -g firebase-tools
-```
-```bash
-firebase init hosting
-```
-```bash
-firebase deploy
+python3 tools/build.py
 ```
 
-## Backups
+Unit tests:
+```bash
+node tests/spell.test.js
+```
+```bash
+node tests/accounting.test.js
+```
 
-When the app runs in local mode, the data lives only in this browser on this device. Download a regular backup from *ادوات النظام → النسخ الاحتياطي*.
+Browser acceptance tests (Playwright; they create a v1 database with the original file and then upgrade it):
+```bash
+node tests/e2e.js
+```
+
+Convert the original Access database to an importable backup:
+```bash
+python3 tools/accdb_to_json.py ReportWriting.accdb backup.json
+```
+
+## Firebase setup
+
+1. Create a Firebase project and enable Firestore and Anonymous sign-in.
+2. Publish `firebase/firestore.rules`.
+3. In the app, go to ادوات النظام ← Firebase and paste the web app's `firebaseConfig`.
+4. Upload the local data once.
+
+## Known limitations
+
+- **Firebase:** guaranteed-unique numbering needs a connection. A patient registered **offline in Firebase mode** gets a unique provisional PID and a provisional monthly number. If two devices took the same number, pre-close checks block closing until the admin re-numbers the provisional records (one click). In local mode numbering is always atomic.
+- **Arabic spelling:** there is no full Arabic dictionary. Arabic words are only flagged when a differently-spelled variant (ة/ه, ى/ي, hamza forms) exists in the approved vocabulary; other Arabic words are never marked wrong.
+- **Inline underlines** use the CSS Custom Highlight API (Chrome/Edge 105+, Safari 17.2+, Firefox 140+). Older browsers still get the full assistant list, just without underlines. The English word list needs `DecompressionStream` (all current browsers); without it, only the medical lexicon is used.
+- **Page numbers** on the printed report use CSS `@page` margin boxes (Chrome/Edge 131+).
+- **Contradiction detection** is a simple rule ("no X" and an affirmative "X" in the same report). It is a prompt to review, never a diagnosis.
+- **Firebase sync** is implemented, but it has not been tested against a live Firebase project.
+
+Word list: SCOWL (Spell Checker Oriented Word Lists), Copyright 2000-2011 Kevin Atkinson — permission to use, copy, modify, distribute and sell is granted provided the copyright and permission notice appear in supporting documentation.

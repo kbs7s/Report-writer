@@ -370,7 +370,7 @@
 
   /* ---------- compressed word list loader ---------- */
   async function loadGeneralWords(b64) {
-    if (!b64 || b64.startsWith('@@')) return new Set();
+    if (!b64 || b64.length < 100) return new Set(); // placeholder not filled (dev build)
     try {
       const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
       if (typeof DecompressionStream === 'undefined') return new Set();

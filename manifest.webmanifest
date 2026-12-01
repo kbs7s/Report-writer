@@ -4,7 +4,7 @@
   "description": "تسجيل المرضى وكتابة تقارير الاشعة وطباعتها - يعمل بدون انترنت",
   "lang": "ar",
   "dir": "rtl",
-  "start_url": "./index.html",
+  "start_url": "./report_writing.html",
   "scope": "./",
   "display": "standalone",
   "background_color": "#f3f6fa",

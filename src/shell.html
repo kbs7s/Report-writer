@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>كتابة التقارير - مستشفى الشفاء الاهلي</title>
+  <meta name="theme-color" content="#0369a1">
+  <link rel="icon" href="@@IMG:logo@@">
+  <style>
+/*@@CSS@@*/
+  </style>
+</head>
+<body>
+  <div id="app-shell" class="app-shell auth-mode no-print">
+    <!-- Collapsible RTL Sidebar -->
+    <aside id="sidebar" class="hidden" aria-label="القائمة الرئيسية">
+      <div class="sb-brand">
+        <img src="@@IMG:logo@@" alt="شعار المستشفى">
+        <div class="sb-brand-txt">
+          <strong>مستشفى الشفاء الاهلي</strong>
+          <small>نظام كتابة التقارير</small>
+        </div>
+        <button class="sb-collapse-btn" id="sb-toggle" title="طي / توسيع القائمة" aria-label="طي القائمة">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><path d="M9 18l6-6-6-6"/></svg>
+        </button>
+      </div>
+      <nav id="nav"></nav>
+      <div class="sb-footer">
+        <div class="user-card">
+          <div class="user-avatar" id="user-avatar">م</div>
+          <div class="user-meta">
+            <strong id="who"></strong>
+            <div class="sub-row">
+              <span id="who-role" class="muted" style="font-size:11px"></span>
+              <span id="backend-badge" class="badge"></span>
+            </div>
+          </div>
+        </div>
+        <button class="btn small ghost sb-logout" data-action="logout" title="الخروج من النظام">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          <span>الخروج</span>
+        </button>
+      </div>
+    </aside>
+    <div id="sb-backdrop"></div>
+
+    <!-- Main Column -->
+    <div class="main-col">
+      <header id="topbar" class="hidden">
+        <button class="mobile-menu-btn" id="mobile-menu" aria-label="فتح القائمة">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        </button>
+        <div class="topbar-title" id="topbar-title">الواجهة الرئيسية</div>
+        <div class="spacer"></div>
+        <div class="quick-search">
+          <span class="qs-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
+          <input id="qs-input" placeholder="بحث سريع (اسم، هاتف، تسلسل)...">
+          <span class="qs-kbd">Ctrl+K</span>
+        </div>
+        <a href="#new" class="btn small" title="تسجيل مريض جديد">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span>مريض جديد</span>
+        </a>
+        <button class="icon-btn" id="theme-toggle" title="تبديل الوضع الليلي / النهاري" aria-label="تبديل المظهر"></button>
+      </header>
+
+      <main id="view"></main>
+    </div>
+  </div>
+
+  <!-- Print Area (only visible during window.print()) -->
+  <div id="print-area"></div>
+  <style id="page-style"></style>
+
+  <!-- In-page Modal & Toast -->
+  <div id="modal-root" class="no-print" role="dialog" aria-modal="true"></div>
+  <div id="toast" class="no-print" role="status" aria-live="polite"></div>
+
+  <script>
+/*@@JS@@*/
+  </script>
+</body>
+</html>

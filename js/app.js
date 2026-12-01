@@ -22,6 +22,8 @@
   const fmtTs = s => s ? `${fmtDate(s)} ${s.slice(11, 19)}` : '';
   const monthStart = () => today().slice(0, 8) + '01';
   const view = () => $('#view');
+  // image paths in one place (the single-file build swaps these for embedded data)
+  const IMG = { header: 'assets/header.jpg', footer: 'assets/footer.jpg', logo: 'assets/icons/icon-192.png' };
 
   function toast(msg, err) {
     const t = $('#toast'); t.textContent = msg; t.className = 'show' + (err ? ' err' : '');
@@ -165,7 +167,7 @@
   routes.setup = function () {
     view().innerHTML = `
       <div class="login-wrap card">
-        <img class="logo" src="assets/icons/icon-192.png" alt="">
+        <img class="logo" src="${IMG.logo}" alt="">
         <h1>اعداد النظام لاول مرة</h1>
         <p class="muted">لا يوجد مستخدمون بعد. انشئ حساب المدير، او استورد نسخة احتياطية (مثلا البيانات المحولة من ملف Access).</p>
         <form id="f" class="grid" style="grid-template-columns:1fr">
@@ -192,7 +194,7 @@
     const users = await DB.all('users');
     view().innerHTML = `
       <div class="login-wrap card">
-        <img class="logo" src="assets/icons/icon-192.png" alt="">
+        <img class="logo" src="${IMG.logo}" alt="">
         <h1>تسجيل الدخول للنظام</h1>
         <form id="f" class="grid" style="grid-template-columns:1fr">
           <div class="field"><label>اسم المستخدم</label>
@@ -235,7 +237,7 @@
     ];
     if (isAdmin()) tiles.push(['admin', '⚙️', 'ادوات النظام']);
     view().innerHTML = `
-      <img class="banner" src="assets/header.jpg" alt="مستشفى الشفاء الاهلي">
+      <img class="banner" src="${IMG.header}" alt="مستشفى الشفاء الاهلي">
       <div class="stats">
         <div class="stat">مرضى اليوم<b>${todays.length}</b></div>
         <div class="stat">بانتظار التقرير اليوم<b>${pend}</b></div>
@@ -807,11 +809,11 @@
   // ONCEA4
   function reportHTML(p) {
     return `<div class="doc report">
-      <img class="hdr" src="assets/header.jpg" alt="">
+      <img class="hdr" src="${IMG.header}" alt="">
       ${infoTable(p)}
       <div class="body-pad"><div class="rtxt">${sanitize(p.RTXT)}</div>
       <div class="sign">${esc(S.settings.signature).replace(/\n/g, '<br>')}</div></div>
-      <img class="ftr" src="assets/footer.jpg" alt="">
+      <img class="ftr" src="${IMG.footer}" alt="">
     </div>`;
   }
   const printReport = p => printDoc(reportHTML(p), '@page { size: A4; margin: 8mm 8mm 8mm 8mm; }');
@@ -820,7 +822,7 @@
   function printReceipt(p) {
     const st = S.settings;
     const html = `<div class="doc receipt-doc">
-      <img class="hdr" src="assets/header.jpg" alt="">
+      <img class="hdr" src="${IMG.header}" alt="">
       <div class="receipt-title">وصل تسجيل المريض</div>
       <table class="info receipt">
         <tr><td class="k">التسلسل</td><td><b>${esc(p.PID)}</b></td><td class="k">التاريخ</td><td>${fmtDate(p.DT)} ${nowTime().slice(0, 5)}</td></tr>
@@ -831,7 +833,7 @@
         ${p.Notess ? `<tr><td class="k">الملاحظات</td><td colspan="3">${esc(p.Notess)}</td></tr>` : ''}
       </table>
       <div class="thanks">${esc(st.receiptThanks)}</div>
-      <img class="ftr" src="assets/footer.jpg" alt="">
+      <img class="ftr" src="${IMG.footer}" alt="">
     </div>`;
     return printDoc(html, '@page { size: A5 portrait; margin: 6mm; }');
   }
@@ -840,7 +842,7 @@
   function printList(rows, cols, L) {
     const total = rows.reduce((s, p) => s + (+p.PRICE || 0), 0);
     const html = `<div class="doc listing">
-      <img class="hdr" src="assets/header.jpg" alt="" style="max-height:28mm;object-fit:contain">
+      <img class="hdr" src="${IMG.header}" alt="" style="max-height:28mm;object-fit:contain">
       <h3 style="text-align:center;margin:6px 0">قائمة المرضى ${L.from ? 'من ' + fmtDate(L.from) : ''} ${L.to ? 'الى ' + fmtDate(L.to) : ''}</h3>
       <table><thead><tr>${cols.map(c => `<th>${c[1]}</th>`).join('')}</tr></thead><tbody>
       ${rows.map(p => `<tr>${cols.map(([k]) => `<td>${esc(k === 'DT' ? fmtDate(p[k]) : k === 'State' ? (p.State === 'Completed' ? 'مكتمل' : 'انتظار') : p[k])}</td>`).join('')}</tr>`).join('')}

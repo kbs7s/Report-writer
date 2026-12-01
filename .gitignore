@@ -1,0 +1,6 @@
+# Converted patient data and backups: never commit (contains patient names/phones and password hashes)
+migration/
+*.accdb
+*.json.bak
+report-writer-backup_*.json
+__pycache__/

@@ -1,0 +1,10 @@
+rules_version = '2';
+// Only signed-in app clients (anonymous auth from the PWA) may read/write.
+// For stricter control, replace request.auth != null with a check on specific auth UIDs.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{collection}/{doc} {
+      allow read, write: if request.auth != null;
+    }
+  }
+}

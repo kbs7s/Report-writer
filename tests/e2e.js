@@ -98,6 +98,40 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   check('find shows result count', /1/.test(await p.textContent('#f-cnt')));
   await p.fill('#f-r', 'lesion'); await p.click('#f-all'); await p.waitForTimeout(200);
   check('replace all works', (await p.textContent('#ed')).includes('trichilemmal lesion'));
+  console.log('Editor tools');
+  await p.click('#f-close');
+  await p.click('#ed'); await p.keyboard.press('Control+End'); await p.keyboard.press('Enter');
+  await p.click('button[data-dd="dd-ins"]'); await p.click('#dd-ins button[data-sec="FINDINGS"]'); await p.waitForTimeout(100);
+  check('insert report section heading', (await p.innerHTML('#ed')).includes('FINDINGS:'));
+  await p.keyboard.type('Lesion size 12 x 10 mm');
+  await p.click('button[data-dd="dd-sym"]'); await p.click('#dd-sym button[data-sym="±"]');
+  check('insert symbol', (await p.textContent('#ed')).includes('mm±'));
+  await p.click('button[data-dd="dd-ins"]'); await p.click('#dd-ins button[data-ins="table"]');
+  await p.waitForSelector('#m-in'); await p.fill('#m-in', '2x3'); await p.click('[data-m="ok"]'); await p.waitForTimeout(200);
+  check('insert 2x3 table', await p.evaluate(() => { const t = document.querySelector('#ed table'); return !!t && t.rows.length === 2 && t.rows[0].cells.length === 3; }));
+  await p.click('#ed table td'); await p.click('button[data-dd="dd-ins"]'); await p.click('#dd-ins button[data-ins="row"]');
+  await p.click('#ed table td'); await p.click('button[data-dd="dd-ins"]'); await p.click('#dd-ins button[data-ins="col"]');
+  check('add table row and column', await p.evaluate(() => { const t = document.querySelector('#ed table'); return t.rows.length === 3 && t.rows[0].cells.length === 4; }));
+  const selectLine = start => p.evaluate(st => { const ed = document.querySelector('#ed'); const w = [...ed.querySelectorAll('div,h3,p')].filter(d => d.textContent.trim().startsWith(st)).pop(); const r = document.createRange(); r.selectNodeContents(w); const s = getSelection(); s.removeAllRanges(); s.addRange(r); ed.dispatchEvent(new Event('mouseup')); }, start);
+  await selectLine('Lesion size');
+  await p.selectOption('#tcase', 'upper'); await p.waitForTimeout(100);
+  check('change case to UPPER', (await p.textContent('#ed')).includes('LESION SIZE 12 X 10 MM±'));
+  await selectLine('LESION');
+  await p.selectOption('#fblock', 'h3'); await p.waitForTimeout(100);
+  check('paragraph style heading', await p.evaluate(() => !!document.querySelector('#ed h3')));
+  await p.selectOption('#lh', '1.5'); await p.waitForTimeout(100);
+  check('line spacing applied', await p.evaluate(() => [...document.querySelectorAll('#ed *')].some(e => e.style.lineHeight === '1.5')));
+  await p.click('button[data-c="superscript"]'); await p.click('button[data-c="hiliteColor"][data-v="#fff176"]');
+  await p.click('#ed'); await p.keyboard.press('Control+End');
+  await p.click('button[data-dd="dd-ins"]'); await p.click('#dd-ins button[data-ins="hr"]');
+  check('divider inserted', await p.evaluate(() => !!document.querySelector('#ed hr')));
+  await p.screenshot({ path: path.join(OUT, 'B-editor-tools.png') });
+  await p.keyboard.press('Control+s'); await p.waitForTimeout(600);
+  await p.reload(); await p.waitForSelector('#ed');
+  check('table, heading and divider persist after save + reopen', await p.evaluate(() => !!document.querySelector('#ed table') && !!document.querySelector('#ed h3') && !!document.querySelector('#ed hr')));
+  await p.click('#side-tabs button[data-t="preview"]'); await p.waitForTimeout(500);
+  check('preview shows the table', await p.evaluate(() => !!document.querySelector('#pv .rtxt table')));
+  await p.click('#side-tabs button[data-t="assist"]');
   const counts = await p.textContent('#counts');
   check('word / char / paragraph counts shown', /كلمة/.test(counts) && /حرف/.test(counts) && /فقرة/.test(counts), counts);
   await p.click('#side-tabs button[data-t="preview"]'); await p.waitForTimeout(500);
@@ -223,9 +257,24 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   await p.evaluate(async h => { const u = await DB.get('users', 'member'); u.PassHash = h; await DB.put('users', u); }, sha('rw::member::m1'));
   await login('member', 'm1');
   const nav = await p.textContent('#nav');
-  check('member sees archive but not admin/accounting', nav.includes('الأرشيف') && !nav.includes('ادوات النظام') && !nav.includes('المحاسبة'));
-  await p.goto(URL + '#closing'); await p.waitForSelector('#per-table');
-  check('member cannot close or reopen months', !(await p.$('[data-reopen]')) && !(await p.$('a[href^="#closing/close-"]')));
+  check('member menu = home, new patient, today, search, password only',
+    ['مريض جديد', 'مرضى اليوم', 'البحث'].every(x => nav.includes(x)) && !['كل المرضى', 'الأرشيف', 'ادوات النظام', 'المحاسبة'].some(x => nav.includes(x)), nav);
+  check('member start page offers register / write today / search old reports', (await p.$$('.member-tiles .tile')).length === 3);
+  for (const r of ['all', 'closing', 'archive/2026-12', 'accounting', 'admin', 'edit/2511005']) {
+    await p.goto(URL + '#' + r); await p.waitForTimeout(400);
+    check(`member blocked from #${r}`, /#home$/.test(p.url()) && !!(await p.$('.member-tiles')), p.url());
+  }
+  await register('مريض من المستخدم', '2027-01-05');
+  const mp = await p.evaluate(async () => (await DB.all('patients')).find(x => x.PName === 'مريض من المستخدم'));
+  check('member can register a patient', mp && mp.MonthlyNumber >= 1 && mp.NUSER === 'member');
+  await p.goto(URL + '#write/' + mp.PID); await p.waitForSelector('#ed');
+  await p.click('#ed'); await p.keyboard.type('Normal brain MRI study. No acute intracranial abnormality is seen in this examination.');
+  await p.keyboard.press('Control+s'); await p.waitForTimeout(700);
+  check('member can write and save the report', (await p.evaluate(async pid => (await DB.get('patients', pid)).State, mp.PID)) === 'Completed');
+  check('member editor hides "edit patient data" link', !(await p.isVisible('a[href^="#edit/"]')));
+  await p.goto(URL + '#search'); await p.waitForSelector('#q');
+  await p.check('#in-rtxt'); await p.fill('#q', 'trichilemmal'); await p.waitForTimeout(400);
+  check('member can search old reports by report text', (await p.$$('#res tbody tr')).length >= 1 && await p.isVisible('#res a[href^="#write/"]') && !(await p.isVisible('#res a[href^="#edit/"]')));
 
   const relevant = errors.filter(e => !/favicon|ERR_FILE_NOT_FOUND|net::ERR_INTERNET_DISCONNECTED/.test(e));
   check('no JavaScript errors during the run', relevant.length === 0, relevant);

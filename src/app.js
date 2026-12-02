@@ -226,7 +226,10 @@
   };
   const S = { user: null, settings: { ...DEFAULTS }, dirtyGuard: null };
   const isAdmin = () => S.user && S.user.Role === 'Admin';
-  const canViewArchive = () => isAdmin() || (S.user && S.settings.membersViewArchive !== false);
+  // Member (مستخدم) role: register patients, find old reports, write/print reports — nothing else.
+  const MEMBER_ROUTES = new Set(['home', 'new', 'today', 'search', 'write', 'password']);
+  const canRoute = r => isAdmin() || MEMBER_ROUTES.has(r);
+  const canViewArchive = () => isAdmin();
   const Spell = RW_Spell.createEngine();
   const Dict = RW_Dict.createDict(DB);
   const Acct = RW_Accounting.createAccounting(DB, { hash: s => sha256(s), settings: () => S.settings });
@@ -394,7 +397,8 @@
 
     updateSyncBadge();
 
-    $('#nav').innerHTML = NAV.filter(n => !n[3] || (n[3] === 'archive' ? canViewArchive() : isAdmin()))
+    document.body.classList.toggle('role-member', !isAdmin());
+    $('#nav').innerHTML = NAV.filter(n => canRoute(n[0]))
       .map(([h, t, ico]) => `<a href="#${h}" class="${h === name ? 'active' : ''}" title="${t}">
         ${ICO[ico]}
         <span class="nav-label">${t}</span>
@@ -403,8 +407,11 @@
     $('#topbar-title').textContent = PAGE_TITLES[name] || 'الواجهة الرئيسية';
 
     const fn = routes[name] || routes.home;
-    if (['admin', 'accounting'].includes(name) && !isAdmin()) return routes.home();
-    if (['closing', 'archive'].includes(name) && !canViewArchive()) return routes.home();
+    if (routes[name] && !canRoute(name)) {
+      toast('هذه الصفحة متاحة للمدير فقط. صلاحيات المستخدم: تسجيل مريض، البحث في التقارير، كتابة التقرير.', 'err');
+      location.replace('#home');
+      return;
+    }
     window.scrollTo(0, 0);
     try {
       await fn(arg);
@@ -563,6 +570,7 @@
 
   /* ================= Home Dashboard ================= */
   routes.home = async function () {
+    if (!isAdmin()) return memberHome();
     const pts = await DB.all('patients');
     const t = today();
     const pk = curPeriod();
@@ -683,6 +691,33 @@
       </div>`;
     bindPrintButtons();
   };
+
+  /* Simplified start page for the Member role */
+  async function memberHome() {
+    const pts = await DB.all('patients');
+    const t = today();
+    const todays = pts.filter(p => p.DT === t).sort((a, b) => a.PID - b.PID);
+    const pend = todays.filter(p => p.State !== 'Completed');
+    view().innerHTML = `
+      <div class="hero-card">
+        <div class="hero-info"><img class="hero-logo" src="${IMG.logo}" alt="">
+          <div><h1>${esc(S.settings.hospitalName)}</h1><p>اهلاً ${esc(S.user.UserName)} — تاريخ اليوم: <span class="num">${fmtDate(t)}</span></p></div></div>
+      </div>
+      <div class="tiles member-tiles">
+        <a class="tile" href="#new"><div class="tile-ico">${ICO.plus}</div><div class="tile-txt">تسجيل مريض جديد<small>تسجيل الفحص وطباعة الوصل</small></div></a>
+        <a class="tile" href="#today"><div class="tile-ico">${ICO.today}</div><div class="tile-txt">كتابة تقارير اليوم<small>${pend.length} تقرير بانتظار الكتابة من ${todays.length}</small></div></a>
+        <a class="tile" href="#search"><div class="tile-ico">${ICO.search}</div><div class="tile-txt">البحث عن تقرير سابق<small>بالاسم، الهاتف، التسلسل او نص التقرير</small></div></a>
+      </div>
+      <div class="card" style="padding:0;overflow:hidden">
+        <div class="row" style="padding:14px 16px;border-bottom:1px solid var(--border)"><h2 style="margin:0">تقارير اليوم بانتظار الكتابة (${pend.length})</h2></div>
+        ${pend.length ? `<div style="overflow-x:auto"><table class="list"><thead><tr><th>الرقم الشهري</th><th>اسم المريض</th><th>الطبيب</th><th>الفحص</th><th></th></tr></thead><tbody>
+          ${pend.map(p => `<tr><td class="num"><b>${p.MonthlyNumber ?? '-'}</b></td><td><b>${esc(p.PName)}</b></td><td>${esc(p.Dname)}</td>
+            <td><span class="exam-tag ${(p.TestType || '').toLowerCase()}">${esc(p.TestType)}</span> ${esc(p.Contrast)}</td>
+            <td class="actions-cell"><a class="btn small" href="#write/${p.PID}">كتابة التقرير</a><button class="btn small ghost" data-receipt="${p.PID}">وصل</button></td></tr>`).join('')}
+        </tbody></table></div>` : `<div class="empty-state">${ICO.check}<p>لا توجد تقارير معلقة اليوم.</p></div>`}
+      </div>`;
+    bindPrintButtons();
+  }
 
   /* ================= Patient Form (New / Edit) ================= */
   function opts(list, sel, blank) {
@@ -968,6 +1003,8 @@
   const SPELL_CODES = new Set(['spelling', 'spelling-ar', 'missing-space', 'learned-close', 'unknown']);
   const FONTS = ['Times New Roman', 'Georgia', 'Arial', 'Calibri', 'Tahoma', 'Segoe UI', 'Cairo', 'Traditional Arabic'];
   const SIZES = [['1', '10'], ['2', '13'], ['3', '16'], ['4', '18'], ['5', '24'], ['6', '32']];
+  const SYMBOLS = ['°', '±', '×', 'µ', '≤', '≥', '<', '>', '≈', '~', '→', '←', '↑', '↓', '½', '¼', '²', '³', '•', '✓', '✗', '‰', '%', '…', 'Ø', 'α', 'β', 'Δ', '«', '»'];
+  const SECTIONS = ['CLINICAL DATA', 'TECHNIQUE', 'COMPARISON', 'FINDINGS', 'IMPRESSION', 'RECOMMENDATION', 'CONCLUSION'];
   const HL_OK = typeof Highlight !== 'undefined' && window.CSS && CSS.highlights;
 
   function cleanPastedHtml(html) {
@@ -1074,6 +1111,29 @@
               <button data-c="copy" title="نسخ">⧉</button>
               <button id="paste-plain" title="لصق كنص عادي بدون تنسيق">📋</button>
               <button data-c="removeFormat" title="ازالة التنسيق">⌫</button>
+              <span class="tb-break"></span>
+              <select id="fblock" title="نمط الفقرة"><option value="">نمط الفقرة</option><option value="div">نص عادي</option><option value="h2">عنوان رئيسي</option><option value="h3">عنوان فرعي</option><option value="h4">عنوان صغير</option><option value="blockquote">ملاحظة بارزة</option></select>
+              <button data-c="strikeThrough" title="يتوسطه خط"><s>S</s></button>
+              <button data-c="superscript" title="نص علوي (مثل cm²)">x²</button>
+              <button data-c="subscript" title="نص سفلي">x₂</button>
+              <button class="swatch" data-c="hiliteColor" data-v="#fff176" title="تظليل اصفر" style="background:#fff176"></button>
+              <button class="swatch" data-c="hiliteColor" data-v="#b9f6ca" title="تظليل اخضر" style="background:#b9f6ca"></button>
+              <button data-c="hiliteColor" data-v="transparent" title="ازالة التظليل">⊘</button>
+              <select id="lh" title="تباعد الاسطر"><option value="">تباعد الاسطر</option><option value="1">1.0</option><option value="1.15">1.15</option><option value="1.5">1.5</option><option value="2">2.0</option></select>
+              <select id="tcase" title="حالة الاحرف للنص المحدد"><option value="">حالة الاحرف</option><option value="upper">ABC كبيرة</option><option value="lower">abc صغيرة</option><option value="title">Abc اول كل كلمة</option><option value="sentence">Abc. اول الجملة</option></select>
+              <span class="tb-sep"></span>
+              <div class="tb-dd"><button type="button" data-dd="dd-ins" title="ادراج">＋ ادراج ▾</button>
+                <div class="tb-dd-menu hidden" id="dd-ins">
+                  <button data-ins="table">▦ جدول…</button><button data-ins="row">اضافة صف للجدول</button><button data-ins="col">اضافة عمود للجدول</button><button data-ins="delrow">حذف صف من الجدول</button><button data-ins="delcol">حذف عمود من الجدول</button>
+                  <hr><button data-ins="hr">― خط فاصل</button><button data-ins="pb">⤓ فاصل صفحة (للطباعة)</button>
+                  <button data-ins="date">📅 تاريخ اليوم</button><button data-ins="time">🕒 الوقت الحالي</button><button data-ins="measure">📏 قياس __ × __ mm</button>
+                  <hr><div class="dd-label">عناوين اقسام التقرير</div>
+                  ${SECTIONS.map(x => `<button data-sec="${x}" class="ltr-inline">${x}:</button>`).join('')}
+                </div></div>
+              <div class="tb-dd"><button type="button" data-dd="dd-sym" title="رموز خاصة">Ω رموز ▾</button>
+                <div class="tb-dd-menu sym hidden" id="dd-sym">${SYMBOLS.map(x => `<button data-sym="${esc(x)}">${esc(x)}</button>`).join('')}</div></div>
+              <select id="zoom" title="تكبير عرض المحرر (لا يؤثر على الطباعة)"><option value="">العرض</option>${[80, 90, 100, 110, 125, 150].map(z => `<option value="${z}">${z}%</option>`).join('')}</select>
+              <button id="clear-all" title="مسح كل نص التقرير">🗑</button>
             </div>
             <div class="findbar hidden" id="findbar">
               <input id="f-q" placeholder="بحث..." class="ltr">
@@ -1301,16 +1361,21 @@
     /* ---------- toolbar ---------- */
     const afterEdit = () => { dirty = true; normalizeBlocks(); updateStatus(); scheduleAnalysis(); clearTimeout(previewTimer); previewTimer = setTimeout(renderPreview, 350); };
     const updateToolbarState = () => {
-      ['bold', 'italic', 'underline', 'insertUnorderedList', 'insertOrderedList', 'justifyLeft', 'justifyCenter', 'justifyRight', 'justifyFull'].forEach(cmd => {
+      ['bold', 'italic', 'underline', 'strikeThrough', 'superscript', 'subscript', 'insertUnorderedList', 'insertOrderedList', 'justifyLeft', 'justifyCenter', 'justifyRight', 'justifyFull'].forEach(cmd => {
         const b = $(`button[data-c="${cmd}"]`, $('#tb'));
         if (b) { try { b.classList.toggle('active', document.queryCommandState(cmd)); } catch (e) { /* ignore */ } }
       });
       const blk = currentBlock(); const d = blk && blk.getAttribute('dir');
       $$('button[data-dir]', $('#tb')).forEach(b => b.classList.toggle('active', !!blk && (d === b.dataset.dir || (d === 'auto' && getComputedStyle(blk).direction === b.dataset.dir))));
     };
-    ed.addEventListener('input', afterEdit);
-    ed.addEventListener('keyup', updateToolbarState);
-    ed.addEventListener('mouseup', updateToolbarState);
+    // remember the editor selection so dropdowns / dialogs can act on it after taking focus
+    let savedRange = null;
+    const saveSel = () => { const sl = getSelection(); if (sl.rangeCount && ed.contains(sl.getRangeAt(0).commonAncestorContainer)) savedRange = sl.getRangeAt(0).cloneRange(); };
+    const restoreSel = () => { ed.focus(); if (savedRange && ed.contains(savedRange.commonAncestorContainer)) selectRange(savedRange); };
+    ed.addEventListener('input', () => { afterEdit(); saveSel(); });
+    ed.addEventListener('keyup', () => { updateToolbarState(); saveSel(); });
+    ed.addEventListener('mouseup', () => { updateToolbarState(); saveSel(); });
+    ed.addEventListener('blur', saveSel);
     ed.addEventListener('paste', e => {
       if (readOnly) return;
       const cd = e.clipboardData; if (!cd) return;
@@ -1342,8 +1407,77 @@
       updateToolbarState();
     });
     $('#color').onchange = e => { ed.focus(); document.execCommand('foreColor', false, e.target.value); afterEdit(); };
-    $('#fsize').onchange = e => { if (e.target.value) { ed.focus(); document.execCommand('fontSize', false, e.target.value); afterEdit(); } e.target.value = ''; };
-    $('#ffont').onchange = e => { ed.focus(); const sel = getSelection(); if (sel.rangeCount && !sel.isCollapsed) { document.execCommand('fontName', false, e.target.value); afterEdit(); } else { ed.style.fontFamily = `'${e.target.value}'`; } };
+    $('#fsize').onchange = e => { if (e.target.value) { restoreSel(); document.execCommand('fontSize', false, e.target.value); afterEdit(); } e.target.value = ''; };
+    $('#ffont').onchange = e => { restoreSel(); const sel = getSelection(); if (sel.rangeCount && !sel.isCollapsed) { document.execCommand('fontName', false, e.target.value); afterEdit(); } else { ed.style.fontFamily = `'${e.target.value}'`; } };
+
+    /* ---------- extra editing tools ---------- */
+    const blocksInSelection = () => {
+      const sl = getSelection(); if (!sl.rangeCount) return [];
+      const r = sl.getRangeAt(0);
+      const list = Array.from(ed.children).filter(c => r.intersectsNode(c));
+      if (!list.length) { const b = currentBlock(); if (b) list.push(b); }
+      return list;
+    };
+    const cellAtCaret = () => { const sl = getSelection(); if (!sl.rangeCount) return null; let n = sl.getRangeAt(0).startContainer; n = n.nodeType === 3 ? n.parentNode : n; const c = n.closest && n.closest('td,th'); return c && ed.contains(c) ? c : null; };
+    const CELL = 'border:1px solid #9aa5b1;padding:4px 6px;min-width:40px';
+    const insertHtml = html => { restoreSel(); document.execCommand('insertHTML', false, html); afterEdit(); };
+    $('#fblock').onchange = e => { const v = e.target.value; e.target.value = ''; if (!v || readOnly) return; restoreSel(); document.execCommand('formatBlock', false, `<${v}>`); normalizeBlocks(); afterEdit(); };
+    $('#lh').onchange = e => { const v = e.target.value; e.target.value = ''; if (!v || readOnly) return; restoreSel(); blocksInSelection().forEach(b => { b.style.lineHeight = v; }); afterEdit(); };
+    $('#tcase').onchange = e => {
+      const v = e.target.value; e.target.value = ''; if (!v || readOnly) return;
+      restoreSel(); const sl = getSelection(); const t = sl.toString();
+      if (!t) return toast('حدد النص اولاً ثم اختر حالة الاحرف', 'info');
+      const out = v === 'upper' ? t.toUpperCase() : v === 'lower' ? t.toLowerCase()
+        : v === 'title' ? t.toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase())
+        : t.toLowerCase().replace(/(^\s*|[.!?]\s+)([a-z])/g, (m, a, c) => a + c.toUpperCase());
+      document.execCommand('insertText', false, out); afterEdit();
+    };
+    const zoom = +Store.get('rw.edZoom', '100') || 100; ed.style.zoom = zoom / 100;
+    $('#zoom').onchange = e => { const v = +e.target.value; e.target.value = ''; if (!v) return; ed.style.zoom = v / 100; Store.set('rw.edZoom', String(v)); toast(`عرض المحرر ${v}%`, 'info'); };
+    $('#clear-all').onclick = async () => {
+      if (readOnly || !hasText(ed.innerHTML)) return;
+      const ok = await showModal({ title: 'مسح كل النص', message: 'سيتم مسح كل نص التقرير (يمكن التراجع بـ Ctrl+Z).', confirmText: 'مسح', danger: true });
+      if (!ok) return; ed.focus(); const r = document.createRange(); r.selectNodeContents(ed); selectRange(r); document.execCommand('delete'); afterEdit();
+    };
+    const closeDD = () => $$('.tb-dd-menu').forEach(m => m.classList.add('hidden'));
+    $('#tb').addEventListener('click', async e => {
+      const dd = e.target.closest('button[data-dd]');
+      if (dd) { const m = $('#' + dd.dataset.dd); const open = m.classList.contains('hidden'); closeDD(); m.classList.toggle('hidden', !open); return; }
+      const sym = e.target.closest('button[data-sym]');
+      const sec = e.target.closest('button[data-sec]');
+      const ins = e.target.closest('button[data-ins]');
+      if (!sym && !sec && !ins) return;
+      closeDD(); if (readOnly) return;
+      if (sym) { restoreSel(); document.execCommand('insertText', false, sym.dataset.sym); afterEdit(); return; }
+      if (sec) { insertHtml(`<div dir="auto"><b><u>${esc(sec.dataset.sec)}:</u></b></div><div dir="auto"><br></div>`); return; }
+      const a = ins.dataset.ins;
+      if (a === 'hr') insertHtml('<hr>');
+      else if (a === 'pb') insertHtml('<div class="pb" style="break-after:page;page-break-after:always"></div><div dir="auto"><br></div>');
+      else if (a === 'date') { restoreSel(); document.execCommand('insertText', false, fmtDate(today())); afterEdit(); }
+      else if (a === 'time') { restoreSel(); document.execCommand('insertText', false, nowTime().slice(0, 5)); afterEdit(); }
+      else if (a === 'measure') { restoreSel(); document.execCommand('insertText', false, '__ × __ mm'); afterEdit(); }
+      else if (a === 'table') {
+        const keep = savedRange;
+        const v = await showModal({ title: 'ادراج جدول', input: { label: 'عدد الصفوف × الاعمدة', value: '3x2', placeholder: '3x2' }, confirmText: 'ادراج' });
+        const m = String(v || '').match(/(\d+)\s*[x×*\s]\s*(\d+)/); if (!m) return;
+        const rows = Math.min(30, Math.max(1, +m[1])), cols = Math.min(10, Math.max(1, +m[2]));
+        savedRange = keep;
+        insertHtml(`<table style="border-collapse:collapse;width:100%;margin:4px 0">${Array.from({ length: rows }, () => `<tr>${Array.from({ length: cols }, () => `<td style="${CELL}"><br></td>`).join('')}</tr>`).join('')}</table><div dir="auto"><br></div>`);
+      } else {
+        restoreSel(); const cell = cellAtCaret();
+        if (!cell) return toast('ضع المؤشر داخل خلية في الجدول اولاً', 'info');
+        const tr = cell.parentNode, table = cell.closest('table'), idx = Array.from(tr.children).indexOf(cell);
+        if (a === 'row') { const nr = tr.cloneNode(true); nr.querySelectorAll('td,th').forEach(c => { c.innerHTML = '<br>'; }); tr.after(nr); }
+        else if (a === 'col') table.querySelectorAll('tr').forEach(r => { const c = document.createElement('td'); c.setAttribute('style', CELL); c.innerHTML = '<br>'; const ref = r.children[idx]; ref ? ref.after(c) : r.appendChild(c); });
+        else if (a === 'delrow') { if (table.querySelectorAll('tr').length > 1) tr.remove(); else table.remove(); }
+        else if (a === 'delcol') { if (tr.children.length > 1) table.querySelectorAll('tr').forEach(r => { if (r.children[idx]) r.children[idx].remove(); }); else table.remove(); }
+        afterEdit();
+      }
+    });
+    document.addEventListener('mousedown', function ddOutside(e) {
+      if (!document.body.contains(ed)) { document.removeEventListener('mousedown', ddOutside); return; }
+      if (!e.target.closest('.tb-dd')) closeDD();
+    });
 
     /* ---------- find & replace ---------- */
     let matches = [], cur = -1;
@@ -2552,7 +2686,6 @@
           <div class="field"><label>عدد النسخ الاحتياطية المحفوظة داخل المتصفح</label><input name="keepBackups" type="number" min="3" max="200" value="${esc(st.keepBackups)}"></div>
           <div class="field"><label>فاصل ملفات CSV</label><select name="csvDelimiter"><option value="," ${st.csvDelimiter !== ';' ? 'selected' : ''}>فاصلة ,</option><option value=";" ${st.csvDelimiter === ';' ? 'selected' : ''}>فاصلة منقوطة ;</option></select></div>
           <label class="chk"><input type="checkbox" name="autoDownloadBackupOnClose" ${st.autoDownloadBackupOnClose !== false ? 'checked' : ''}> تنزيل ملف النسخة الاحتياطية تلقائياً عند اغلاق الشهر</label>
-          <label class="chk"><input type="checkbox" name="membersViewArchive" ${st.membersViewArchive !== false ? 'checked' : ''}> السماح للمستخدمين (Member) بعرض الأرشيف</label>
           <p class="muted tiny">الأرشيفات الشهرية لا تحذف تلقائياً ابداً. نسخ الاغلاق والترحيل مثبتة ولا تحذف عند تدوير النسخ.</p>
         </div></div>
         <div class="actions"><button class="btn">حفظ الاعدادات</button></div>
@@ -2561,7 +2694,7 @@
         e.preventDefault(); const f = e.target;
         for (const k of ['hospitalName', 'hospitalUnit', 'editorFont', 'editorLang', 'editorLayout', 'csvDelimiter']) await saveSetting(k, f[k].value);
         for (const k of ['editorFontSize', 'autosaveSec', 'minReportWords', 'keepBackups']) await saveSetting(k, Number(f[k].value) || 0);
-        for (const k of ['spellcheck', 'browserSpellcheck', 'qualityBeforePrint', 'pageNumbers', 'trackPayments', 'allowReportsInClosedPeriod', 'autoDownloadBackupOnClose', 'membersViewArchive']) await saveSetting(k, f[k].checked);
+        for (const k of ['spellcheck', 'browserSpellcheck', 'qualityBeforePrint', 'pageNumbers', 'trackPayments', 'allowReportsInClosedPeriod', 'autoDownloadBackupOnClose']) await saveSetting(k, f[k].checked);
         toast('تم حفظ الاعدادات بنجاح');
       };
       $('#sf').onsubmit = async e => {

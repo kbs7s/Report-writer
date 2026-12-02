@@ -186,3 +186,36 @@ body.writing-focus .editor { min-height: calc(100vh - 230px); }
 .doc.statement .st-sign { display: flex; justify-content: space-between; margin-top: 34px; font-size: 12px; text-align: center; break-inside: avoid; }
 .doc.statement .st-sign > div { width: 30%; }
 .sheet .doc.report .ftr { width: calc(100% - 16mm); }
+
+/* ==================== Member role: only register / search / write ==================== */
+.role-member a[href^="#edit/"], .role-member a[href="#all"], .role-member a[href^="#closing"], .role-member a[href^="#archive"],
+.role-member a[href^="#accounting"], .role-member a[href^="#admin"] { display: none !important; }
+.member-tiles { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+
+/* ==================== Editor: extra tools ==================== */
+.toolbar .tb-break { flex-basis: 100%; height: 0; }
+.tb-dd { position: relative; display: inline-flex; }
+.tb-dd > button { white-space: nowrap; }
+.tb-dd-menu { position: absolute; top: calc(100% + 4px); inset-inline-start: 0; z-index: 60; min-width: 220px; max-height: 60vh; overflow: auto;
+  display: flex; flex-direction: column; gap: 1px; padding: 6px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: var(--shadow-lg); }
+.tb-dd-menu.hidden { display: none; }
+.toolbar .tb-dd-menu button { justify-content: flex-start; width: 100%; height: auto; min-height: 30px; padding: 5px 10px; text-align: start; }
+.tb-dd-menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; width: 100%; }
+.tb-dd-menu .dd-label { font-size: 11px; font-weight: 700; color: var(--muted); padding: 2px 10px; }
+.tb-dd-menu.sym { display: grid; grid-template-columns: repeat(6, 1fr); min-width: 240px; }
+.tb-dd-menu.sym.hidden { display: none; }
+.toolbar .tb-dd-menu.sym button { justify-content: center; font-size: 16px; padding: 4px; }
+.editor-shell { overflow: visible; }
+.editor h2, .editor h3, .editor h4 { margin: 8px 0 4px; line-height: 1.3; }
+.editor h2 { font-size: 1.35em; } .editor h3 { font-size: 1.18em; } .editor h4 { font-size: 1.05em; }
+.editor blockquote, .doc .rtxt blockquote { margin: 6px 0; padding: 6px 12px; border-inline-start: 4px solid #0072bc; background: #f1f7fd; }
+.editor table td, .editor table th { vertical-align: top; }
+.editor hr, .doc .rtxt hr { border: 0; border-top: 1px solid #888; margin: 8px 0; }
+.editor .pb { border-top: 2px dashed #94a3b8; margin: 10px 0; position: relative; height: 0; }
+.editor .pb::after { content: "فاصل صفحة"; position: absolute; top: -9px; left: 50%; transform: translateX(-50%); font: 10px Tahoma, sans-serif; color: #64748b; background: #fff; padding: 0 6px; }
+.doc .rtxt h2, .doc .rtxt h3, .doc .rtxt h4 { margin: 6px 0 3px; }
+.doc .rtxt h2 { font-size: 1.3em; } .doc .rtxt h3 { font-size: 1.15em; } .doc .rtxt h4 { font-size: 1.05em; }
+.doc .rtxt table { border-collapse: collapse; }
+.doc .rtxt .pb { break-after: page; page-break-after: always; height: 0; border: 0; }
+.sheet .doc .rtxt .pb { border-top: 1px dashed #bbb; margin: 8px 0; }
+.editor-shell > .toolbar { border-radius: var(--radius) var(--radius) 0 0; }

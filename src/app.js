@@ -204,7 +204,7 @@
   /* ================= State / Settings ================= */
   const DEFAULTS = {
     testers: ['هيثم', 'صفاء', 'كرار', 'سلام'],
-    testTypes: ['MRI', 'CT'],
+    testTypes: ['MRI', 'CT', 'US', 'X-RAY'],
     contrasts: ['Native', 'Contrast'],
     notes: ['بدون تقرير', 'تقرير فقط', 'فقط صبغة', 'فحص الاول', 'فحص الثاني', 'فحص الثالث', 'مجاني', 'نسبة'],
     prices: { 'MRI|Native': 75, 'MRI|Contrast': 125, 'CT|Native': 60, 'CT|Contrast': 125 },
@@ -213,6 +213,7 @@
     receiptThanks: 'شكرا لاختيارك مركزنا .. نعمل دائما لخدمتكم',
     waMessage: 'مرحباً {name}\nنرفق لكم تقرير فحص {exam} بتاريخ {date}.\nالطبيب المحول: {doctor}\nالطبيب المختص: {signer}\n{hospital}',
     autoPdfOnPrint: false,
+    autoLibrary: true,
     hospitalName: 'مستشفى الشفاء الاهلي',
     hospitalUnit: 'قسم الاشعة والرنين والمفراس',
     // report writing
@@ -235,7 +236,7 @@
   // Firebase / server settings: Service only (an Admin sees them only until the first Service account exists)
   const canSeeServer = () => isService() || (isAdmin() && !S.hasService);
   // Member (مستخدم) role: register patients, find old reports, write/print reports — nothing else.
-  const MEMBER_ROUTES = new Set(['home', 'new', 'today', 'search', 'write', 'password', 'signature']);
+  const MEMBER_ROUTES = new Set(['home', 'new', 'today', 'search', 'write', 'password', 'signature', 'library']);
   const canRoute = r => isAdmin() || MEMBER_ROUTES.has(r);
   const canViewArchive = () => isAdmin();
   const Spell = RW_Spell.createEngine();
@@ -290,6 +291,42 @@
     return entry;
   }
 
+  /* ================= Reference library (MRI · CT · US · X-RAY) ================= */
+  /** add / update the anonymous library entry of a saved report (one entry per report, kept in sync with edits) */
+  async function libraryFromReport(p) {
+    if (S.settings.autoLibrary === false) return;
+    const id = `rep-${p.PID}`;
+    const old = await DB.get('referenceReports', id);
+    if (!hasText(p.RTXT)) { if (old) await DB.del('referenceReports', id); return; }
+    const e = RW_Library.entryFromReport(p, S.user ? S.user.UserName : '');
+    if (old) {
+      if (old.Hash === e.Hash && old.Modality === e.Modality) return;
+      Object.assign(e, { Favorite: old.Favorite, Uses: old.Uses, Keywords: old.Keywords, CreatedAt: old.CreatedAt, RegionManual: old.RegionManual, TitleManual: old.TitleManual,
+        Region: old.RegionManual ? old.Region : e.Region, Title: old.TitleManual ? old.Title : e.Title });
+    }
+    await DB.put('referenceReports', e);
+  }
+  /** seed built-in references (never re-adds ones an admin deleted) and add all earlier reports once */
+  async function initLibrary() {
+    try {
+      const have = new Set((await DB.all('referenceReports')).map(e => e.id));
+      const removed = new Set(S.settings.libraryRemoved || []);
+      const add = RW_Library.BUILTIN.filter(b => !have.has(b.id) && !removed.has(b.id));
+      if (add.length) await DB.bulkPut('referenceReports', add);
+      if (!S.settings.libraryBackfilled && S.settings.autoLibrary !== false) {
+        const rows = (await DB.all('patients')).filter(x => hasText(x.RTXT) && !have.has(`rep-${x.PID}`))
+          .map(x => RW_Library.entryFromReport(x, x.ReportBy || x.UpdatedBy || x.NUSER || ''));
+        for (let i = 0; i < rows.length; i += 300) await DB.bulkPut('referenceReports', rows.slice(i, i + 300));
+        await saveSetting('libraryBackfilled', new Date().toISOString());
+        if (rows.length) Acct.log({ user: 'system', action: 'Library updated', description: `اضافة ${rows.length} تقرير سابق الى المكتبة المرجعية` }).catch(() => {});
+      }
+    } catch (e) { console.error('library init', e); }
+  }
+  const modOptions = sel => RW_Library.MODALITIES.map(([v, l]) => `<option value="${v}" ${v === sel ? 'selected' : ''}>${esc(l)}</option>`).join('');
+  const regOptions = (sel, all = 'كل المناطق') => `<option value="">${all}</option>` + RW_Library.REGIONS.map(([v, l]) => `<option value="${v}" ${v === sel ? 'selected' : ''}>${esc(l)}</option>`).join('');
+  const SRC_AR = { builtin: 'مرجع جاهز', report: 'من تقاريرنا', user: 'مضاف يدوياً', import: 'مستورد' };
+  const libBadges = e => `<span class="badge">${esc(e.Modality)}</span><span class="badge local">${esc(RW_Library.regionName(e.Region))}</span><span class="badge src-${esc(e.Source)}">${SRC_AR[e.Source] || esc(e.Source)}</span>${e.Contrast ? `<span class="badge">${esc(e.Contrast)}</span>` : ''}${e.Favorite ? '<span class="fav-on" title="مفضلة">⭐</span>' : ''}`;
+
   /* ================= Spelling engine bootstrap ================= */
   S.spellReady = false;
   async function initSpell() {
@@ -339,6 +376,7 @@
     ['today', 'مرضى اليوم', 'today'],
     ['all', 'كل المرضى', 'all'],
     ['search', 'البحث في النظام', 'search'],
+    ['library', 'المكتبة المرجعية', 'book'],
     ['accounting', 'المحاسبة والتقارير المالية', 'chart', true],
     ['closing', 'إغلاق الشهر والأرشيف', 'archive', 'archive'],
     ['templates', 'قوالب الطباعة', 'print', true],
@@ -357,6 +395,7 @@
     admin: 'ادوات النظام',
     accounting: 'المحاسبة والتقارير المالية',
     templates: 'قوالب الطباعة',
+    library: 'المكتبة المرجعية للتقارير',
     signature: 'توقيعي واعدادات PDF',
     closing: 'إغلاق الشهر والأرشيف الشهري',
     archive: 'الأرشيف الشهري',
@@ -656,6 +695,7 @@
     ];
     if (isAdmin()) tiles.push(['accounting', 'chart', 'المحاسبة', 'ملخصات مالية يومية وشهرية وسنوية']);
     if (canViewArchive()) tiles.push(['closing', 'archive', 'إغلاق الشهر والأرشيف', `الشهر الحالي: ${STATUS_AR[(period && period.Status) || 'Open']}`]);
+    tiles.push(['library', 'book', 'المكتبة المرجعية', 'تقارير مرجعية وكل التقارير المحفوظة']);
     if (isAdmin()) tiles.push(['templates', 'print', 'قوالب الطباعة', 'تصميم التقرير والوصل والفاتورة']);
     if (isAdmin()) tiles.push(['admin', 'admin', 'ادوات النظام', 'المستخدمين، القاموس، الاعدادات والنسخ']);
 
@@ -762,6 +802,7 @@
         <a class="tile" href="#new"><div class="tile-ico">${ICO.plus}</div><div class="tile-txt">تسجيل مريض جديد<small>تسجيل الفحص وطباعة الوصل</small></div></a>
         <a class="tile" href="#today"><div class="tile-ico">${ICO.today}</div><div class="tile-txt">كتابة تقارير اليوم<small>${pend.length} تقرير بانتظار الكتابة من ${todays.length}</small></div></a>
         <a class="tile" href="#search"><div class="tile-ico">${ICO.search}</div><div class="tile-txt">البحث عن تقرير سابق<small>بالاسم، الهاتف، التسلسل او نص التقرير</small></div></a>
+        <a class="tile" href="#library"><div class="tile-ico">${ICO.book}</div><div class="tile-txt">المكتبة المرجعية<small>تقارير مرجعية MRI · CT · US · X-RAY</small></div></a>
       </div>
       <div class="card" style="padding:0;overflow:hidden">
         <div class="row" style="padding:14px 16px;border-bottom:1px solid var(--border)"><h2 style="margin:0">تقارير اليوم بانتظار الكتابة (${pend.length})</h2></div>
@@ -933,7 +974,7 @@
     const autoPrice = () => {
       if (priceTouched) return;
       const v = st.prices[`${f.TestType.value}|${f.Contrast.value}`];
-      if (v != null) f.PRICE.value = v;
+      f.PRICE.value = v != null ? v : '';
       updatePriceTag();
     };
     f.PRICE.oninput = () => { priceTouched = true; updatePriceTag(); };
@@ -1111,7 +1152,7 @@
         ${readOnly ? ' التقرير للقراءة فقط حسب الاعدادات.' : ' يمكن اكمال نص التقرير، وكل تعديل يسجل في سجل التدقيق. البيانات المالية مقفلة.'}</div></div>` : ''}
 
       <div class="mobile-tabs" id="m-tabs">
-        <button data-p="info">المريض</button><button data-p="editor" class="active">المحرر</button><button data-p="assist">المساعد</button><button data-p="preview">معاينة A4</button>
+        <button data-p="info">المريض</button><button data-p="editor" class="active">المحرر</button><button data-p="assist">المساعد</button><button data-p="preview">معاينة A4</button><button data-p="lib">📚 المرجع</button>
       </div>
 
       <div class="ws3 layout-${esc(st.editorLayout || '3col')}" id="ws" style="--side-w:${sideW}px" data-mpanel="editor">
@@ -1236,6 +1277,7 @@
           <div class="side-tabs" id="side-tabs">
             <button data-t="assist" class="${sideTab === 'assist' ? 'active' : ''}">المساعد الذكي <span id="qa-badge" class="tab-count num"></span></button>
             <button data-t="preview" class="${sideTab === 'preview' ? 'active' : ''}">معاينة A4</button>
+            <button data-t="lib" class="${sideTab === 'lib' ? 'active' : ''}">📚 المرجع</button>
           </div>
           <div class="side-body panel-assist ${sideTab === 'assist' ? '' : 'hidden'}" id="side-assist">
             <div class="qa-summary" id="qa-summary"></div>
@@ -1247,6 +1289,16 @@
             <p class="muted tiny" id="spell-state"></p>
           </div>
           <div class="side-body panel-preview ${sideTab === 'preview' ? '' : 'hidden'}" id="side-preview"><div id="pv"></div></div>
+          <div class="side-body panel-lib ${sideTab === 'lib' ? '' : 'hidden'}" id="side-lib">
+            <div class="lib-filters">
+              <select id="lb-mod" aria-label="نوع الفحص">${modOptions(RW_Library.normalizeModality(p.TestType))}</select>
+              <select id="lb-reg" aria-label="المنطقة">${regOptions(hasText(p.RTXT) ? RW_Library.detectRegion(p.RTXT) : '')}</select>
+              <input id="lb-q" class="ltr" placeholder="بحث: disc, fatty liver, fracture…">
+              <label class="chk"><input type="checkbox" id="lb-fav"> ⭐ المفضلة</label>
+            </div>
+            <div id="lb-sent" class="lb-sent"></div>
+            <div id="lb-res" class="lb-res"></div>
+          </div>
         </aside>
       </div>
       <div id="sp-menu" class="sp-menu hidden" role="menu"></div>`;
@@ -1655,6 +1707,7 @@
         await Acct.logEdit(latest, rec, S.user.UserName, info);
         if (pendingSign) Acct.log({ user: S.user.UserName, action: 'Report signed', period: rec.PeriodKey || '', recordId: rec.PID, description: `${rec.SignerName || ''} — ${rec.SignedAt || ''}` }).catch(() => {});
         pendingSign = null; showSign(rec);
+        libraryFromReport(rec).catch(e => console.warn('library', e));
         Dict.learnOnSave(baseRec.RTXT, rec.RTXT).catch(() => {});
         baseRec = rec;
         dirty = false; lastSavedAt = nowTime().slice(0, 5) + (auto ? ' (تلقائي)' : '');
@@ -1760,13 +1813,67 @@
     });
     drawPhotos();
 
+    /* ---------- reference library tab: similar reports + frequent sentences ---------- */
+    let libAll = null, libRes = [], libSent = [];
+    const drawLib = async () => {
+      if (!libAll) libAll = (await DB.all('referenceReports')).filter(e => e.id !== `rep-${p.PID}`);
+      const mod = $('#lb-mod').value, reg = $('#lb-reg').value, q = $('#lb-q').value.trim(), fav = $('#lb-fav').checked;
+      libRes = RW_Library.search(libAll, { modality: mod, region: reg, q, favorites: fav }).slice(0, 60);
+      libSent = q || fav ? [] : RW_Library.topSentences(RW_Library.search(libAll, { modality: mod, region: reg }), 24);
+      $('#lb-sent').innerHTML = libSent.length ? `<div class="tiny muted">جمل متكررة في تقارير ${esc(mod)}${reg ? ' — ' + esc(RW_Library.regionName(reg)) : ''} (اضغط للادراج مكان المؤشر)</div>
+        <div class="lb-chips">${libSent.map((x, i) => `<button class="lb-chip" data-s="${i}" title="ورد في ${x.n} تقرير" ${readOnly ? 'disabled' : ''}>${esc(x.text)}</button>`).join('')}</div>` : '';
+      $('#lb-res').innerHTML = `<div class="tiny muted">${libRes.length} نتيجة من ${libAll.length} في المكتبة</div>` + (libRes.map((e, i) => `<div class="lb-item" data-i="${i}">
+          <div class="lb-head"><b class="ltr-inline">${esc(e.Title || '(بدون عنوان)')}</b></div>
+          <div class="lb-badges">${libBadges(e)}</div>
+          <div class="lb-snip ltr-inline">${esc(RW_Library.plain(e.Html).replace(/\n/g, ' · ').slice(0, 170))}…</div>
+          <div class="lb-actions">
+            <button class="btn tiny ghost" data-a="view">عرض</button>
+            <button class="btn tiny soft" data-a="append" ${readOnly ? 'disabled' : ''}>اضافة للنهاية</button>
+            <button class="btn tiny soft" data-a="replace" ${readOnly ? 'disabled' : ''}>استبدال النص</button>
+            <button class="btn tiny ghost" data-a="fav" title="مفضلة">${e.Favorite ? '★' : '☆'}</button>
+          </div>
+          <div class="lb-full hidden" dir="ltr"></div></div>`).join('') || `<div class="empty-state small">${ICO.book}<p>لا توجد تقارير مطابقة</p></div>`);
+    };
+    let libT = null;
+    $('#lb-q').oninput = () => { clearTimeout(libT); libT = setTimeout(drawLib, 250); };
+    $('#lb-mod').onchange = $('#lb-reg').onchange = $('#lb-fav').onchange = () => drawLib();
+    $('#side-lib').addEventListener('mousedown', e => { if (e.target.closest('.lb-chip')) e.preventDefault(); });
+    $('#side-lib').addEventListener('click', async e => {
+      const chip = e.target.closest('.lb-chip');
+      if (chip) {
+        const t = libSent[+chip.dataset.s]; if (!t || readOnly) return;
+        restoreSel();
+        if (!savedRange) { const r = document.createRange(); r.selectNodeContents(ed); r.collapse(false); selectRange(r); }
+        document.execCommand('insertText', false, t.text + ' '); afterEdit(); saveSel();
+        return;
+      }
+      const b = e.target.closest('button[data-a]'); if (!b) return;
+      const it = b.closest('.lb-item'); const entry = libRes[+it.dataset.i]; if (!entry) return;
+      const a = b.dataset.a;
+      if (a === 'view') { const full = $('.lb-full', it); full.innerHTML = full.classList.contains('hidden') ? sanitize(entry.Html) : ''; full.classList.toggle('hidden'); return; }
+      if (a === 'fav') { entry.Favorite = !entry.Favorite; await DB.put('referenceReports', { ...entry }); drawLib(); return; }
+      if (readOnly) return;
+      if (a === 'replace' && hasText(ed.innerHTML)) {
+        const ok = await showModal({ title: 'استبدال نص التقرير', message: `سيتم استبدال النص الحالي بـ «${entry.Title}». يمكن التراجع بـ Ctrl+Z.`, confirmText: 'استبدال' });
+        if (!ok) return;
+      }
+      ed.focus(); const r = document.createRange(); r.selectNodeContents(ed); if (a === 'append') r.collapse(false); selectRange(r);
+      document.execCommand('insertHTML', false, (a === 'append' && hasText(ed.innerHTML) ? '<div><br></div>' : '') + sanitize(entry.Html));
+      afterEdit();
+      entry.Uses = (entry.Uses || 0) + 1; DB.put('referenceReports', { ...entry }).catch(() => {});
+      toast(a === 'append' ? 'تمت الاضافة — عدّل النص حسب الحالة' : 'تم الاستبدال — عدّل النص حسب الحالة');
+    });
+    if (sideTab === 'lib') drawLib();
+
     /* ---------- layout: side tabs, resizer, mobile panels, focus mode ---------- */
     const setSide = t => {
       sideTab = t; Store.set('rw.sideTab', t);
       $$('#side-tabs button').forEach(b => b.classList.toggle('active', b.dataset.t === t));
       $('#side-assist').classList.toggle('hidden', t !== 'assist'); $('#side-preview').classList.toggle('hidden', t !== 'preview');
+      $('#side-lib').classList.toggle('hidden', t !== 'lib');
       if (innerWidth <= 1100) setMobile(t);
       if (t === 'preview') renderPreview();
+      if (t === 'lib') drawLib();
     };
     const setMobile = t => {
       $('#ws').dataset.mpanel = t;
@@ -1774,7 +1881,7 @@
       if (t === 'preview') renderPreview();
     };
     $('#side-tabs').onclick = e => { const b = e.target.closest('button[data-t]'); if (b) setSide(b.dataset.t); };
-    $('#m-tabs').onclick = e => { const b = e.target.closest('button[data-p]'); if (!b) return; setMobile(b.dataset.p); if (b.dataset.p === 'assist' || b.dataset.p === 'preview') setSide(b.dataset.p); };
+    $('#m-tabs').onclick = e => { const b = e.target.closest('button[data-p]'); if (!b) return; setMobile(b.dataset.p); if (['assist', 'preview', 'lib'].includes(b.dataset.p)) setSide(b.dataset.p); };
     const rz = $('#resizer');
     rz.addEventListener('pointerdown', e => {
       e.preventDefault(); rz.setPointerCapture(e.pointerId);
@@ -2488,7 +2595,7 @@
     'Month opened': 'فتح شهر', 'Month closed': 'اغلاق شهر', 'Month reopened': 'اعادة فتح شهر', 'Closing snapshot generated': 'توليد لقطة الاغلاق',
     'Financial correction': 'تصحيح مالي', 'Patient added to historical period': 'اضافة مريض لفترة سابقة', 'Patient record changed': 'تعديل سجل مريض',
     'Sync conflict': 'تعارض مزامنة', 'Sync enabled': 'تفعيل المزامنة', 'User changed': 'تعديل المستخدمين', 'Template changed': 'تعديل قوالب الطباعة',
-    'Report sent': 'ارسال تقرير', 'Report PDF saved': 'حفظ تقرير PDF', 'Report signed': 'توقيع تقرير',
+    'Report sent': 'ارسال تقرير', 'Library updated': 'تحديث المكتبة المرجعية', 'Report PDF saved': 'حفظ تقرير PDF', 'Report signed': 'توقيع تقرير',
     'Archive exported': 'تصدير أرشيف', 'Archive restored': 'استرجاع أرشيف', 'Patient deleted': 'حذف مريض', 'Database migrated': 'ترقية قاعدة البيانات',
     'Report changed in closed period': 'تعديل تقرير في شهر مغلق', 'Backup restored': 'استرجاع نسخة احتياطية', 'Dictionary changed': 'تعديل القاموس',
   };
@@ -2692,6 +2799,113 @@
     };
     preview();
   };
+
+  /* ================= Reference library page ================= */
+  routes.library = async function (arg) {
+    const admin = isAdmin();
+    if (arg && (arg === 'new' || arg.startsWith('edit:'))) return admin ? libraryEditor(arg === 'new' ? null : arg.slice(5)) : go('library');
+    const all = await DB.all('referenceReports');
+    const F = routes.library._f || (routes.library._f = { mod: '', reg: '', src: '', q: '', fav: false });
+    const cnt = m => all.filter(e => e.Modality === m).length;
+    view().innerHTML = `
+      <div class="page-head"><h1>${ICO.book} المكتبة المرجعية للتقارير</h1>
+        <div class="row">${admin ? `<a class="btn small" href="#library/new">＋ مرجع جديد</a>
+          <button class="btn small ghost" id="lb-export">تصدير</button><label class="btn small ghost">استيراد<input type="file" id="lb-import" accept=".json" hidden></label>
+          <button class="btn small ghost" id="lb-backfill">اضافة كل التقارير المحفوظة</button>` : ''}</div></div>
+      <div class="stats">
+        ${RW_Library.MODALITIES.map(([m, l]) => `<div class="stat lb-stat" data-m="${m}"><div class="stat-ico">${ICO.book}</div><div class="stat-body"><div class="stat-label">${esc(l)}</div><div class="stat-val num">${cnt(m)}</div></div></div>`).join('')}
+        <div class="stat"><div class="stat-ico teal">${ICO.all}</div><div class="stat-body"><div class="stat-label">من تقاريرنا المحفوظة</div><div class="stat-val num">${all.filter(e => e.Source === 'report').length}</div></div></div>
+      </div>
+      <p class="muted tiny">كل تقرير يحفظ يضاف تلقائياً هنا بدون اسم او رقم هاتف المريض${DB.cloud ? '، ويتزامن مع كل الاجهزة عبر Firebase' : ''}. استخدم المكتبة من تبويب «📚 المرجع» في شاشة كتابة التقرير.</p>
+      <div class="card row lib-filters">
+        <select id="f-mod"><option value="">كل الفحوصات</option>${modOptions(F.mod)}</select>
+        <select id="f-reg">${regOptions(F.reg)}</select>
+        <select id="f-src"><option value="">كل المصادر</option>${Object.entries(SRC_AR).map(([k, v]) => `<option value="${k}" ${F.src === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+        <input id="f-q" class="ltr" placeholder="بحث في العناوين والنصوص…" value="${esc(F.q)}" style="flex:1;min-width:180px">
+        <label class="chk"><input type="checkbox" id="f-fav" ${F.fav ? 'checked' : ''}> ⭐ المفضلة</label>
+      </div>
+      <div id="lb-list" class="lb-grid"></div>`;
+    let rows = [];
+    const draw = () => {
+      rows = RW_Library.search(all, { modality: F.mod, region: F.reg, source: F.src, q: F.q, favorites: F.fav });
+      $('#lb-list').innerHTML = `<div class="tiny muted lb-count">${rows.length} تقرير</div>` + rows.slice(0, 300).map((e, i) => `<div class="card lb-card" data-i="${i}">
+          <div class="lb-head"><b class="ltr-inline">${esc(e.Title || '(بدون عنوان)')}</b></div>
+          <div class="lb-badges">${libBadges(e)}${e.Uses ? `<span class="tiny muted">استخدم ${e.Uses} مرة</span>` : ''}${e.AgeGroup ? `<span class="tiny muted">${esc(e.AgeGroup)}</span>` : ''}</div>
+          <div class="lb-snip ltr-inline">${esc(RW_Library.plain(e.Html).replace(/\n/g, ' · ').slice(0, 230))}…</div>
+          <div class="lb-actions"><button class="btn tiny ghost" data-a="view">عرض</button><button class="btn tiny ghost" data-a="copy">نسخ النص</button><button class="btn tiny ghost" data-a="fav">${e.Favorite ? '★' : '☆'}</button>
+            ${admin ? `<a class="btn tiny ghost" href="#library/edit:${encodeURIComponent(e.id)}">تعديل</a><button class="btn tiny red" data-a="del">حذف</button>` : ''}
+            ${admin && e.PID ? `<a class="btn tiny ghost" href="#write/${e.PID}">التقرير الاصلي</a>` : ''}</div>
+          <div class="lb-full hidden" dir="ltr"></div></div>`).join('');
+    };
+    const sync = () => { F.mod = $('#f-mod').value; F.reg = $('#f-reg').value; F.src = $('#f-src').value; F.q = $('#f-q').value.trim(); F.fav = $('#f-fav').checked; draw(); };
+    ['#f-mod', '#f-reg', '#f-src', '#f-fav'].forEach(x => { $(x).onchange = sync; });
+    let t = null; $('#f-q').oninput = () => { clearTimeout(t); t = setTimeout(sync, 250); };
+    $$('.lb-stat').forEach(st => { st.style.cursor = 'pointer'; st.onclick = () => { $('#f-mod').value = st.dataset.m; sync(); }; });
+    $('#lb-list').addEventListener('click', async e => {
+      const b = e.target.closest('button[data-a]'); if (!b) return;
+      const card = b.closest('.lb-card'); const entry = rows[+card.dataset.i]; if (!entry) return;
+      if (b.dataset.a === 'view') { const f = $('.lb-full', card); f.innerHTML = f.classList.contains('hidden') ? sanitize(entry.Html) : ''; f.classList.toggle('hidden'); }
+      else if (b.dataset.a === 'copy') { try { await navigator.clipboard.writeText(RW_Library.plain(entry.Html)); toast('تم نسخ النص'); } catch (er) { toast('تعذر النسخ', 'err'); } }
+      else if (b.dataset.a === 'fav') { entry.Favorite = !entry.Favorite; await DB.put('referenceReports', { ...entry }); draw(); }
+      else if (b.dataset.a === 'del') {
+        const ok = await showModal({ title: 'حذف من المكتبة', message: `حذف «${entry.Title}» من المكتبة؟ (لا يحذف تقرير المريض)`, confirmText: 'حذف', danger: true }); if (!ok) return;
+        await DB.del('referenceReports', entry.id);
+        if (entry.Source === 'builtin') await saveSetting('libraryRemoved', [...(S.settings.libraryRemoved || []), entry.id]);
+        all.splice(all.indexOf(entry), 1); draw(); toast('تم الحذف');
+      }
+    });
+    if (admin) {
+      $('#lb-export').onclick = () => download(`library_${today()}.json`, JSON.stringify({ app: 'report-writer-library', version: 1, exported: new Date().toISOString(), entries: rows }), 'application/json');
+      $('#lb-import').onchange = async e => {
+        const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+        try {
+          const data = JSON.parse(await file.text()); const list = (data.entries || data).filter(x => x && x.Html && x.Modality);
+          if (!list.length) throw new Error('لا توجد تقارير صالحة في الملف');
+          const have = new Set(all.map(x => x.Hash || RW_Library.textHash(x.Html)));
+          const add = list.filter(x => !have.has(x.Hash || RW_Library.textHash(x.Html))).map(x => ({ ...x, id: x.Source === 'builtin' ? x.id : 'imp-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), Source: x.Source === 'builtin' ? 'builtin' : 'import', PID: undefined, Hash: RW_Library.textHash(x.Html), UpdatedAt: new Date().toISOString() }));
+          await DB.bulkPut('referenceReports', add);
+          toast(`تم استيراد ${add.length} تقرير (تم تجاهل ${list.length - add.length} مكرر)`); routes.library();
+        } catch (er) { toast(errMsg(er), 'err'); }
+      };
+      $('#lb-backfill').onclick = async () => {
+        const pts = (await DB.all('patients')).filter(x => hasText(x.RTXT));
+        let n = 0; for (const x of pts) { const before = await DB.get('referenceReports', `rep-${x.PID}`); await libraryFromReport(x); if (!before) n++; }
+        toast(`تمت مراجعة ${pts.length} تقرير، واضيف ${n} جديد`); routes.library();
+      };
+    }
+    draw();
+  };
+
+  async function libraryEditor(id) {
+    const old = id ? await DB.get('referenceReports', decodeURIComponent(id)) : null;
+    const e = old || { id: 'usr-' + Date.now().toString(36), Source: 'user', Modality: 'MRI', Region: 'brain', Contrast: '', Title: '', Keywords: '', Html: '', Favorite: false, Uses: 0, CreatedBy: S.user.UserName, CreatedAt: new Date().toISOString() };
+    view().innerHTML = `
+      <div class="page-head"><h1>${ICO.book} ${old ? 'تعديل مرجع' : 'مرجع جديد'}</h1><a class="btn small ghost" href="#library">رجوع</a></div>
+      <div class="card"><div class="grid">
+        <div class="field"><label>نوع الفحص</label><select id="le-mod">${modOptions(e.Modality)}</select></div>
+        <div class="field"><label>المنطقة</label><select id="le-reg">${regOptions(e.Region, '— اختر —')}</select></div>
+        <div class="field"><label>الصبغة</label><select id="le-con"><option value="">غير محدد</option>${['Native', 'Contrast'].map(c => `<option ${c === e.Contrast ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+        <div class="field wide"><label>العنوان</label><input id="le-title" class="ltr" value="${esc(e.Title)}" placeholder="مثال: KNEE MRI — ACL tear"></div>
+        <div class="field wide"><label>كلمات للبحث (اختياري)</label><input id="le-kw" class="ltr" value="${esc(e.Keywords || '')}" placeholder="acl, sport, trauma"></div>
+      </div>
+      <label>نص التقرير المرجعي</label>
+      <div id="le-ed" class="editor lib-editor" contenteditable="true" dir="ltr" spellcheck="true"></div>
+      <div class="actions"><button class="btn" id="le-save">${ICO.check} حفظ في المكتبة</button><a class="btn ghost" href="#library">الغاء</a></div></div>`;
+    $('#le-ed').innerHTML = sanitize(e.Html || '');
+    $('#le-ed').addEventListener('paste', ev => { const h = ev.clipboardData && ev.clipboardData.getData('text/html'); if (h) { ev.preventDefault(); document.execCommand('insertHTML', false, cleanPastedHtml(h)); } });
+    $('#le-save').onclick = async () => {
+      const html = sanitize($('#le-ed').innerHTML);
+      if (!hasText(html)) return toast('اكتب نص التقرير', 'err');
+      const title = $('#le-title').value.trim() || RW_Library.titleOf(html);
+      const rec = { ...e, Modality: $('#le-mod').value, Region: $('#le-reg').value || RW_Library.detectRegion(html), Contrast: $('#le-con').value, Title: title, Keywords: $('#le-kw').value.trim(),
+        Html: html, Hash: RW_Library.textHash(html), UpdatedAt: new Date().toISOString(), UpdatedBy: S.user.UserName };
+      if (old && old.Source === 'report') { rec.RegionManual = rec.Region !== old.Region || old.RegionManual; rec.TitleManual = rec.Title !== old.Title || old.TitleManual; }
+      await DB.put('referenceReports', rec);
+      Acct.log({ user: S.user.UserName, action: 'Library updated', description: `${old ? 'تعديل' : 'اضافة'} «${title}»` }).catch(() => {});
+      if (routes.library._f) Object.assign(routes.library._f, { mod: rec.Modality, reg: '', src: '', q: '', fav: false });
+      toast('تم الحفظ في المكتبة'); go('library');
+    };
+  }
 
   /* ================= My signature (every role) ================= */
   routes.signature = async function () {
@@ -3108,6 +3322,7 @@
         <div class="card"><h2>PDF والارسال للمريض</h2><div class="grid">
           <div class="field wide"><label>نص رسالة الارسال ({name} {exam} {date} {doctor} {signer} {hospital} {number})</label><textarea name="waMessage" rows="5">${esc(st.waMessage)}</textarea></div>
           <label class="chk"><input type="checkbox" name="autoPdfOnPrint" ${st.autoPdfOnPrint ? 'checked' : ''}> حفظ نسخة PDF تلقائياً في مجلد الحاسوب عند طباعة كل تقرير</label>
+          <label class="chk"><input type="checkbox" name="autoLibrary" ${st.autoLibrary !== false ? 'checked' : ''}> حفظ كل تقرير تلقائياً في المكتبة المرجعية (بدون اسم او هاتف المريض)</label>
           <a class="btn small ghost" href="#signature">اختيار مجلد الحفظ وتوقيعي</a>
         </div></div>
         <div class="card"><h2>الأرشيف والنسخ الاحتياطي</h2><div class="grid">
@@ -3122,7 +3337,7 @@
         e.preventDefault(); const f = e.target;
         for (const k of ['hospitalName', 'hospitalUnit', 'editorFont', 'editorLang', 'editorLayout', 'csvDelimiter', 'waMessage']) await saveSetting(k, f[k].value);
         for (const k of ['editorFontSize', 'autosaveSec', 'minReportWords', 'keepBackups']) await saveSetting(k, Number(f[k].value) || 0);
-        for (const k of ['spellcheck', 'browserSpellcheck', 'qualityBeforePrint', 'pageNumbers', 'trackPayments', 'allowReportsInClosedPeriod', 'autoDownloadBackupOnClose', 'autoPdfOnPrint']) await saveSetting(k, f[k].checked);
+        for (const k of ['spellcheck', 'browserSpellcheck', 'qualityBeforePrint', 'pageNumbers', 'trackPayments', 'allowReportsInClosedPeriod', 'autoDownloadBackupOnClose', 'autoPdfOnPrint', 'autoLibrary']) await saveSetting(k, f[k].checked);
         toast('تم حفظ الاعدادات بنجاح');
       };
       $('#sf').onsubmit = async e => {
@@ -3672,6 +3887,11 @@ service cloud.firestore {
   async function boot() {
     try { await DB.init(); } catch (e) { view().innerHTML = `<div class="card">تعذر فتح قاعدة البيانات: ${esc(e.message)}</div>`; return; }
     await loadSettings();
+    if (!S.settings.modalitiesV2) {
+      const tt = [...(S.settings.testTypes || [])];
+      for (const m of ['US', 'X-RAY']) if (!tt.some(x => RW_Library.normalizeModality(x) === m)) tt.push(m);
+      await saveSetting('testTypes', tt); await saveSetting('modalitiesV2', true);
+    }
     try {
       const mig = await runMigrations();
       if (mig) setTimeout(() => toast(`تمت ترقية قاعدة البيانات بنجاح (${mig.patientsAfter} مريض) مع نسخة استرداد احتياطية`), 600);
@@ -3685,6 +3905,7 @@ service cloud.firestore {
     } catch (e) { /* ignore */ }
     await render();
     initSpell();
+    initLibrary();
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(console.warn);
   }
   boot();

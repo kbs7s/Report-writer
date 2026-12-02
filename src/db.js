@@ -14,12 +14,13 @@ const Store = {
  *            reportQualityHistory
  * v3 adds:   outbox, syncState, syncConflicts  (local-first Firebase sync, see sync.js)
  * v4 adds:   attachments (report photos, synced), localFiles (device-only: chosen PDF folder handle)
+ * v5 adds:   referenceReports (reference library: built-in + every saved report, anonymous, synced)
  * Every write is stamped with _rev/_updatedAt/_device; with Firebase enabled the change and its outbox
  * entry are written in the same IndexedDB transaction, so nothing done offline can be lost.
  */
 (function () {
   'use strict';
-  const DB_VERSION = 4;
+  const DB_VERSION = 5;
   const STORES = {
     patients: 'PID', users: 'UserName', audit: 'id', settings: 'key',
     monthlyArchives: 'ArchiveID', accountingPeriods: 'PeriodKey', sequenceCounters: 'PeriodKey', activityLog: 'id',
@@ -27,6 +28,7 @@ const Store = {
     learningStatistics: 'key', reportQualityHistory: 'id', backups: 'id',
     outbox: 'id', syncState: 'key', syncConflicts: 'id',
     attachments: 'id', localFiles: 'key',
+    referenceReports: 'id',
   };
   // never sent to Firebase: backups (full copies), sync bookkeeping, per-device learning statistics
   const LOCAL_ONLY = new Set(['backups', 'outbox', 'syncState', 'syncConflicts', 'learningStatistics', 'localFiles']);

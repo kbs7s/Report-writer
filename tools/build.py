@@ -16,7 +16,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
 CSS_FILES = ["styles.css", "styles-v2.css"]
-JS_FILES = ["db.js", "sync.js", "lexicon.js", "spell.js", "accounting.js", "templates.js", "pdf.js", "app.js"]
+JS_FILES = ["db.js", "sync.js", "lexicon.js", "spell.js", "accounting.js", "templates.js", "pdf.js", "library.js", "app.js"]
 IMAGES = {"header": "header.jpg", "footer": "footer.jpg", "logo": "logo.png"}
 DATA = {"enwords": "data/en-words.txt.gz"}
 

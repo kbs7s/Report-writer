@@ -1454,6 +1454,40 @@ body.writing-focus .ws3 .editor { min-height: calc(100vh - 190px); }
 .ph-item .ph-cap { font-size: 12px; padding: 4px 6px; grid-column: 2 / 4; }
 .ph-item .ph-del { justify-self: end; }
 .editor-shell .actions select#rtpl { max-width: 210px; font-size: 13px; }
+
+/* ==================== Reference library ==================== */
+.lib-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+.lib-filters select, .lib-filters input { font-size: 13px; padding: 6px 8px; }
+.panel-lib .lib-filters select { flex: 1; min-width: 110px; }
+.panel-lib .lib-filters input { flex: 1 1 100%; }
+.lb-sent { margin-bottom: 10px; }
+.lb-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; max-height: 190px; overflow: auto; }
+.lb-chip { font: inherit; font-size: 12px; direction: ltr; text-align: left; padding: 4px 8px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-2); border-radius: 12px; cursor: pointer; max-width: 100%; }
+.lb-chip:hover { background: var(--brand-soft); color: var(--brand); border-color: var(--brand); }
+.lb-res { display: flex; flex-direction: column; gap: 8px; }
+.lb-item, .lb-card { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; background: var(--surface); }
+.lb-head b { font-size: 13.5px; }
+.lb-badges { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 4px 0; }
+.lb-badges .badge { font-size: 10.5px; }
+.badge.src-report { background: var(--green-soft); color: var(--green); }
+.badge.src-builtin { background: var(--brand-soft); color: var(--brand); }
+.badge.src-user, .badge.src-import { background: var(--amber-soft); color: var(--amber); }
+.fav-on { font-size: 13px; }
+.lb-snip { font-size: 12px; color: var(--muted); line-height: 1.45; }
+.lb-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.lb-full { margin-top: 8px; padding: 10px 12px; background: #fff; color: #111; border: 1px solid var(--border); border-radius: 8px; font-family: 'Times New Roman', serif; font-size: 14px; line-height: 1.45; text-align: left; }
+.lb-full div { margin: 0; }
+.lb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 10px; }
+.lb-grid .lb-count { grid-column: 1 / -1; }
+.lb-grid .lb-card { margin: 0; }
+.lib-editor { min-height: 320px !important; border: 1px solid var(--border); border-radius: 8px; margin-top: 4px; }
+@media (max-width: 1100px) {
+  .ws3[data-mpanel="lib"] > .ws-side { display: flex; }
+  .ws3[data-mpanel="lib"] .side-tabs { display: none; }
+  .ws3[data-mpanel="lib"] #side-lib { display: block !important; }
+  .ws3[data-mpanel="lib"] #side-assist, .ws3[data-mpanel="lib"] #side-preview { display: none !important; }
+  .ws3[data-mpanel="assist"] #side-lib, .ws3[data-mpanel="preview"] #side-lib { display: none !important; }
+}
   </style>
 </head>
 <body>
@@ -1539,12 +1573,13 @@ const Store = {
  *            reportQualityHistory
  * v3 adds:   outbox, syncState, syncConflicts  (local-first Firebase sync, see sync.js)
  * v4 adds:   attachments (report photos, synced), localFiles (device-only: chosen PDF folder handle)
+ * v5 adds:   referenceReports (reference library: built-in + every saved report, anonymous, synced)
  * Every write is stamped with _rev/_updatedAt/_device; with Firebase enabled the change and its outbox
  * entry are written in the same IndexedDB transaction, so nothing done offline can be lost.
  */
 (function () {
   'use strict';
-  const DB_VERSION = 4;
+  const DB_VERSION = 5;
   const STORES = {
     patients: 'PID', users: 'UserName', audit: 'id', settings: 'key',
     monthlyArchives: 'ArchiveID', accountingPeriods: 'PeriodKey', sequenceCounters: 'PeriodKey', activityLog: 'id',
@@ -1552,6 +1587,7 @@ const Store = {
     learningStatistics: 'key', reportQualityHistory: 'id', backups: 'id',
     outbox: 'id', syncState: 'key', syncConflicts: 'id',
     attachments: 'id', localFiles: 'key',
+    referenceReports: 'id',
   };
   // never sent to Firebase: backups (full copies), sync bookkeeping, per-device learning statistics
   const LOCAL_ONLY = new Set(['backups', 'outbox', 'syncState', 'syncConflicts', 'learningStatistics', 'localFiles']);
@@ -2164,6 +2200,14 @@ window.RW_LEXICON = (function () {
       prominent proximal radiolucent radiopaque reactive regular residual retracted scattered segmental septated sessile severe
       severely smooth solitary subacute subcapsular subtle superior superiorly symmetric symmetrical tiny transmural undisplaced
       unilateral unremarkable wedge wedged well`,
+    // vocabulary of the reference library (MRI / CT / US / X-RAY)
+    library: `
+      angulation anteverted appendicolith avascular axillae bronchograms cardiothoracic cavitation cerebellopontine colles
+      compressible contralateral corticomedullary echotexture fibroglandular gestational hydration hypodensities interstitial
+      intracerebral intraparenchymal intraventricular junctional kerley kyphosis microcalcifications multisequence neurosurgical
+      ostiomeatal patellofemoral pelviureteric periappendiceal pericholecystic perinephric phasic pneumatized radicles radicular
+      subchorionic sulci tibiofemoral transabdominal transvaginal vacuo valsalva vascularity retroverted hilum hila crl tirads
+      echogenic echogenicity fibroadenomas follicles hepatomegaly hydroureteronephrosis kub retroperitoneum sonographic`,
     terms: `
       ampullary anticoagulation apposition biopsy calcaneofibular cholecystectomy craniotomy decompression differential discectomy
       encephalomalacia endplate endplates excision fna fixation follow fusion hysterectomy intramuscular laminectomy mastectomy
@@ -3465,6 +3509,195 @@ window.RW_LEXICON = (function () {
 
   window.RW_PDF = { renderPages, buildPdf, htmlToPdf, canPickFolder, pickFolder, ensurePermission, save, download, safeName, intlPhone, shareFile, whatsappUrl, PX_PER_MM };
 })();
+
+/* ==================== Reference report library (MRI · CT · US · X-RAY) ====================
+ * Built-in reference reports (editable starting points, not diagnoses) + helpers used to turn every
+ * saved patient report into an anonymous library entry (no name / phone), so the library grows with use.
+ * Entries live in the synced store 'referenceReports' (shared through Firebase when enabled).
+ */
+(function () {
+  'use strict';
+  const MODALITIES = [['MRI', 'رنين MRI'], ['CT', 'مفراس CT'], ['US', 'سونار US'], ['X-RAY', 'اشعة X-RAY']];
+  const REGIONS = [
+    ['brain', 'الدماغ والرأس', /\b(brain|head|cerebr|cranial|pituitar|sella|ventric|iac|orbit|mastoid)/i],
+    ['sinus', 'الجيوب والوجه والرقبة', /\b(sinus|pns|paranasal|nasal|neck|thyroid|parotid|larynx|orbit)/i],
+    ['spine', 'العمود الفقري', /\b(spine|spinal|cervical|dorsal|thoracic spine|lumbar|lumbosacral|sacr|disc|vertebr|myelo)/i],
+    ['chest', 'الصدر', /\b(chest|lung|pulmonar|thorax|pleur|mediastin|cardiac|heart|hrct)/i],
+    ['abdomen', 'البطن', /\b(abdom|liver|hepat|gall|biliar|pancrea|spleen|kidney|renal|kub|bowel|append|mrcp)/i],
+    ['pelvis', 'الحوض والنساء والولادة', /\b(pelvi|uter|ovar|adnex|endometri|pregnan|gestation|fetal|fetus|prostat|bladder|scrot|testi)/i],
+    ['msk', 'المفاصل والعظام', /\b(knee|shoulder|hip|ankle|wrist|elbow|hand|foot|joint|menisc|ligament|tendon|fractur|bone|femur|tibia|radius|humer)/i],
+    ['breast', 'الثدي', /\b(breast|mammo|axill)/i],
+    ['vascular', 'الاوعية (دوبلر)', /\b(doppler|venous|arterial|carotid|dvt|vascular|angio)/i],
+    ['other', 'اخرى', /$^/],
+  ];
+  const regionName = k => (REGIONS.find(r => r[0] === k) || REGIONS[REGIONS.length - 1])[1];
+  const normalizeModality = t => {
+    const s = String(t || '').toUpperCase().replace(/[\s_-]/g, '');
+    if (s.startsWith('MR')) return 'MRI';
+    if (s === 'CT' || s.startsWith('CT')) return 'CT';
+    if (s === 'US' || s.startsWith('ULTRA') || s.startsWith('SONO') || s === 'DOPPLER') return 'US';
+    if (s.startsWith('XR') || s.startsWith('X') || s === 'CR' || s === 'DR') return 'X-RAY';
+    return String(t || '').toUpperCase() || 'MRI';
+  };
+  const plain = html => String(html || '').replace(/<(br|\/div|\/p|\/li|\/h\d)\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
+  /** region from the title / first lines of a report (falls back to scanning the whole text) */
+  function detectRegion(html) {
+    const t = plain(html); const head = t.split('\n').slice(0, 2).join(' ');
+    for (const [k, , re] of REGIONS) if (re.test(head)) return k;
+    for (const [k, , re] of REGIONS) if (re.test(t)) return k;
+    return 'other';
+  }
+  const titleOf = html => (plain(html).split('\n').find(l => l.trim().length > 3) || '').trim().slice(0, 90);
+  /** tiny stable hash for de-duplication of identical report texts */
+  function textHash(html) { const s = plain(html).toLowerCase().replace(/[^a-z0-9ء-ي]+/g, ''); let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36) + s.length.toString(36); }
+  /** anonymous library entry from a saved patient report */
+  function entryFromReport(p, user) {
+    const now = new Date().toISOString();
+    return {
+      id: `rep-${p.PID}`, Source: 'report', Modality: normalizeModality(p.TestType), Contrast: p.Contrast || '',
+      Region: detectRegion(p.RTXT), Title: titleOf(p.RTXT), Html: p.RTXT, Hash: textHash(p.RTXT),
+      Keywords: '', AgeGroup: ageGroup(p.PAGE), Sex: p.PSEX || '', PID: p.PID, Favorite: false, Uses: 0,
+      CreatedBy: user || '', CreatedAt: p.CreatedAt || now, UpdatedAt: now,
+    };
+  }
+  function ageGroup(a) { const n = parseInt(a, 10); if (!n && n !== 0) return ''; return n < 15 ? 'طفل' : n < 60 ? 'بالغ' : 'كبير سن'; }
+  /** frequent sentences across entries (for one-click insertion) */
+  function topSentences(entries, limit = 40) {
+    const m = new Map();
+    for (const e of entries) {
+      const seen = new Set();
+      const text = plain(e.Html); const title = text.split('\n')[0].trim().toLowerCase();
+      for (const raw of text.split(/(?<=[.!?])\s+|\n/)) {
+        const s = raw.trim(); if (s.length < 12 || s.length > 220 || /^[A-Z\s&:-]+$/.test(s) || s.toLowerCase() === title) continue;
+        const k = s.toLowerCase().replace(/\s+/g, ' '); if (seen.has(k)) continue; seen.add(k);
+        const cur = m.get(k) || { text: s, n: 0 }; cur.n++; m.set(k, cur);
+      }
+    }
+    return [...m.values()].sort((a, b) => b.n - a.n || a.text.length - b.text.length).slice(0, limit);
+  }
+  function search(entries, { modality, region, q, contrast, source, favorites } = {}) {
+    const terms = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
+    return entries.filter(e => (!modality || e.Modality === modality) && (!region || e.Region === region) && (!contrast || !e.Contrast || e.Contrast === contrast)
+      && (!source || e.Source === source) && (!favorites || e.Favorite)
+      && terms.every(t => `${e.Title} ${e.Keywords} ${plain(e.Html)}`.toLowerCase().includes(t)))
+      .sort((a, b) => (b.Favorite - a.Favorite) || (b.Uses || 0) - (a.Uses || 0) || String(b.UpdatedAt || '').localeCompare(String(a.UpdatedAt || '')));
+  }
+
+  /* ---------- built-in reference reports ---------- */
+  const H = (title, sections) => `<div><font color="#0072BC"><b>${title}</b></font></div><div>&nbsp;</div>` + sections.map(([h, lines]) => (h ? `<div><b><u>${h}:</u></b></div>` : '') + lines.map(l => `<div>${l}</div>`).join('') + '<div>&nbsp;</div>').join('');
+  const T = 'TECHNIQUE', F = 'FINDINGS', I = 'IMPRESSION';
+  const B = (id, Modality, Region, Title, Contrast, sections, Keywords = '') => ({ id: 'ref-' + id, Source: 'builtin', Modality, Region, Title, Contrast, Keywords, Html: H(Title, sections), Favorite: false, Uses: 0, CreatedBy: 'system', CreatedAt: '2026-12-01T00:00:00.000Z', UpdatedAt: '2026-12-01T00:00:00.000Z' });
+  const CORR = 'Please correlate clinically.';
+  const BUILTIN = [
+    /* ---------------- MRI ---------------- */
+    B('mri-brain-normal', 'MRI', 'brain', 'BRAIN MRI (native) — normal', 'Native', [[T, ['Multiplanar multisequence MRI of the brain (T1, T2, FLAIR, DWI/ADC) without contrast.']],
+      [F, ['Normal gray and white matter signal intensity and differentiation.', 'No restricted diffusion to suggest acute infarction.', 'No intra- or extra-axial collection or hemorrhage. No mass effect or midline shift.', 'The ventricular system and basal cisterns are normal in size and configuration.', 'Basal ganglia, thalami, brainstem and cerebellum are normal.', 'Normal sellar and suprasellar region. Normal craniocervical junction.', 'Normal flow voids of the major intracranial vessels.']],
+      [I, ['Normal MRI study of the brain.', CORR]]], 'normal headache'),
+    B('mri-brain-contrast-normal', 'MRI', 'brain', 'BRAIN MRI with IV gadolinium — normal', 'Contrast', [[T, ['Multiplanar multisequence MRI of the brain before and after IV gadolinium.']],
+      [F, ['Normal brain parenchymal signal. No restricted diffusion.', 'No abnormal parenchymal or meningeal enhancement after contrast.', 'No space occupying lesion. No hydrocephalus. No midline shift.', 'Normal pituitary gland and cerebellopontine angles.']],
+      [I, ['Normal contrast-enhanced MRI of the brain.']]], 'enhancement normal'),
+    B('mri-brain-smallvessel', 'MRI', 'brain', 'BRAIN MRI — chronic small vessel ischemic changes', 'Native', [[F, ['Multiple small T2/FLAIR hyperintense foci in the periventricular and deep white matter of both cerebral hemispheres, without restricted diffusion.', 'Mild generalized brain atrophy with prominent cortical sulci and ventricles, appropriate for age.', 'No acute infarction. No hemorrhage. No mass effect.']],
+      [I, ['Chronic small vessel ischemic (microangiopathic) white matter changes.', 'No acute intracranial abnormality.', CORR]]], 'ischemic white matter atrophy elderly'),
+    B('mri-brain-acute-infarct', 'MRI', 'brain', 'BRAIN MRI — acute ischemic infarction', 'Native', [[F, ['An area of restricted diffusion (high DWI signal, low ADC) is seen in the [left/right] [territory], with corresponding T2/FLAIR hyperintensity, measuring about __ × __ mm.', 'No hemorrhagic transformation. No significant mass effect.', 'Rest of the brain parenchyma shows normal signal.']],
+      [I, ['Acute ischemic infarction in the [left/right] [vascular territory].', 'Suggest MRA / vascular assessment. ' + CORR]]], 'stroke infarct dwi'),
+    B('mri-pituitary-normal', 'MRI', 'brain', 'PITUITARY MRI (dynamic contrast) — normal', 'Contrast', [[F, ['The pituitary gland is normal in size (height __ mm) with homogeneous enhancement on dynamic post-contrast images.', 'No focal lesion to suggest microadenoma.', 'The pituitary stalk is midline. Normal optic chiasm and cavernous sinuses.']],
+      [I, ['Normal MRI of the pituitary gland.']]], 'sella adenoma prolactin'),
+    B('mri-cspine-normal', 'MRI', 'spine', 'CERVICAL SPINE MRI — normal', 'Native', [[F, ['Normal cervical lordosis and vertebral alignment.', 'Normal vertebral body heights and marrow signal.', 'The intervertebral discs show normal height and hydration. No disc bulge or herniation.', 'The spinal canal and neural foramina are patent at all levels.', 'Normal cervical spinal cord signal and caliber. Normal craniocervical junction.']],
+      [I, ['Normal MRI of the cervical spine.']]], 'neck pain'),
+    B('mri-cspine-spondylosis', 'MRI', 'spine', 'CERVICAL SPINE MRI — spondylosis with disc protrusion', 'Native', [[F, ['Straightening of the normal cervical lordosis, likely muscle spasm.', 'Disc desiccation at C4-C5, C5-C6 and C6-C7 levels with small anterior osteophytes.', 'C5-C6: posterior central disc protrusion indenting the thecal sac, causing mild canal narrowing, without cord compression.', 'C6-C7: posterior disc bulge with mild bilateral neural foraminal narrowing.', 'Normal cervical cord signal.']],
+      [I, ['Cervical spondylosis with C5-C6 disc protrusion and C6-C7 disc bulge as described.', CORR]]], 'disc radiculopathy'),
+    B('mri-lspine-normal', 'MRI', 'spine', 'LUMBOSACRAL SPINE MRI — normal', 'Native', [[F, ['Normal lumbar lordosis and alignment.', 'Normal vertebral body heights and bone marrow signal.', 'No disc dehydration. No disc bulge or herniation. No spinal canal or neural foraminal stenosis.', 'The conus medullaris terminates normally at L1 level with normal signal.', 'Normal facet joints and paravertebral soft tissues.']],
+      [I, ['Normal MRI of the lumbosacral spine.']]], 'back pain'),
+    B('mri-lspine-disc', 'MRI', 'spine', 'LUMBOSACRAL SPINE MRI — L4-L5 / L5-S1 disc herniation', 'Native', [[F, ['Straightening of the lumbar lordosis.', 'Disc desiccation with reduced disc height at L4-L5 and L5-S1 levels.', 'L4-L5: posterior central and right paracentral disc protrusion indenting the thecal sac and contacting the traversing right L5 nerve root, with mild canal stenosis.', 'L5-S1: posterior disc bulge with bilateral neural foraminal narrowing, more on the left.', 'Normal conus medullaris. Mild facet joint arthropathy at the lower lumbar levels.']],
+      [I, ['Degenerative lumbar disc disease with L4-L5 right paracentral disc protrusion and L5-S1 disc bulge as described.', CORR]]], 'sciatica prolapse herniation'),
+    B('mri-dspine-normal', 'MRI', 'spine', 'DORSAL SPINE MRI — normal', 'Native', [[F, ['Normal dorsal kyphosis and alignment.', 'Normal vertebral body heights and marrow signal. No compression fracture.', 'Normal intervertebral discs. No disc herniation.', 'Normal dorsal spinal cord signal and caliber. Patent spinal canal.']],
+      [I, ['Normal MRI of the dorsal spine.']]], 'thoracic spine'),
+    B('mri-knee-normal', 'MRI', 'msk', 'KNEE MRI — normal', 'Native', [[F, ['Normal medial and lateral menisci with no tear.', 'Intact anterior and posterior cruciate ligaments.', 'Intact medial and lateral collateral ligaments.', 'Normal patellar and quadriceps tendons. Normal patellofemoral alignment.', 'Normal articular cartilage and bone marrow signal. No joint effusion. No Baker cyst.']],
+      [I, ['Normal MRI of the knee.']]], 'meniscus ligament'),
+    B('mri-knee-tear', 'MRI', 'msk', 'KNEE MRI — medial meniscus tear and ACL injury', 'Native', [[F, ['Oblique linear high signal in the posterior horn of the medial meniscus extending to the inferior articular surface, in keeping with a tear.', 'The anterior cruciate ligament shows abnormal increased signal and discontinuity of its fibers, in keeping with a tear [partial/complete].', 'Bone marrow edema (bone contusion) in the lateral femoral condyle and posterolateral tibial plateau.', 'Moderate joint effusion. Intact posterior cruciate and collateral ligaments.']],
+      [I, ['Tear of the posterior horn of the medial meniscus.', 'ACL tear with associated bone contusions and joint effusion.']]], 'acl meniscal tear sport'),
+    B('mri-shoulder-cuff', 'MRI', 'msk', 'SHOULDER MRI — rotator cuff tendinosis / tear', 'Native', [[F, ['Thickening and increased signal of the supraspinatus tendon in keeping with tendinosis, with a [partial-thickness articular-surface / full-thickness] tear measuring __ mm.', 'Mild fluid in the subacromial-subdeltoid bursa (bursitis).', 'Type II acromion with mild acromioclavicular joint arthropathy.', 'Intact infraspinatus, subscapularis and long head of biceps tendons. Normal glenoid labrum.']],
+      [I, ['Supraspinatus tendinosis with tear as described, and subacromial bursitis.', 'Features of subacromial impingement.']]], 'impingement supraspinatus'),
+    B('mri-pelvis-female-normal', 'MRI', 'pelvis', 'PELVIS MRI (female) — normal', 'Native', [[F, ['The uterus is anteverted, normal in size with normal zonal anatomy. Endometrial thickness __ mm.', 'No uterine mass. Normal junctional zone (no adenomyosis).', 'Both ovaries are normal in size and signal with physiological follicles.', 'No adnexal mass. No free pelvic fluid. No pelvic lymphadenopathy.', 'Normal urinary bladder.']],
+      [I, ['Normal MRI of the female pelvis.']]], 'uterus ovaries'),
+    B('mri-mrcp-normal', 'MRI', 'abdomen', 'MRCP — normal', 'Native', [[F, ['Normal caliber of the common bile duct (__ mm) and intrahepatic biliary radicles.', 'No filling defect to suggest choledocholithiasis.', 'Normal gallbladder without stones.', 'The pancreatic duct is normal in caliber.', 'Liver, spleen, pancreas and kidneys appear normal on the acquired sequences.']],
+      [I, ['Normal MRCP study.']]], 'biliary jaundice cbd'),
+    B('mri-hip-avn', 'MRI', 'msk', 'HIP MRI — avascular necrosis of the femoral head', 'Native', [[F, ['Geographic subchondral area of abnormal signal in the [right/left] femoral head with a double-line sign on T2-weighted images, involving about __% of the weight-bearing surface.', '[No / Mild] collapse of the articular surface.', 'Associated bone marrow edema and small joint effusion.', 'The contralateral hip is [normal / shows similar early changes].']],
+      [I, ['Avascular necrosis of the [right/left] femoral head as described.', CORR]]], 'avn osteonecrosis'),
+
+    /* ---------------- CT ---------------- */
+    B('ct-brain-normal', 'CT', 'brain', 'CT BRAIN (non-contrast) — normal', 'Native', [[F, ['Normal gray-white matter differentiation.', 'No intracranial hemorrhage. No extra-axial collection.', 'No hypodense area to suggest established infarction. No mass effect or midline shift.', 'The ventricles and basal cisterns are normal.', 'No skull fracture. The visualized paranasal sinuses and mastoid air cells are clear.']],
+      [I, ['No acute intracranial abnormality.', CORR]]], 'head trauma headache'),
+    B('ct-brain-bleed', 'CT', 'brain', 'CT BRAIN — acute intracerebral hemorrhage', 'Native', [[F, ['A hyperdense intraparenchymal hematoma in the [left/right] [basal ganglia / lobe] measuring about __ × __ mm (volume ~ __ ml), with surrounding hypodense edema.', 'Mass effect with effacement of the adjacent sulci and [__ mm] midline shift to the [side].', '[No] intraventricular extension. No hydrocephalus.', 'No skull fracture.']],
+      [I, ['Acute intracerebral hemorrhage as described. Urgent clinical and neurosurgical correlation is advised.']]], 'hemorrhage hematoma stroke'),
+    B('ct-brain-old-infarct', 'CT', 'brain', 'CT BRAIN — old infarction and atrophy', 'Native', [[F, ['Well-defined hypodense area with CSF density in the [left/right] [territory] with ex-vacuo dilatation of the adjacent ventricle, in keeping with an old (chronic) infarction.', 'Periventricular white matter hypodensities consistent with small vessel ischemic changes.', 'Generalized cerebral atrophy. No acute hemorrhage. No mass effect.']],
+      [I, ['Old infarction and chronic small vessel ischemic changes with brain atrophy.', 'No acute intracranial hemorrhage.']]], 'encephalomalacia'),
+    B('ct-pns-normal', 'CT', 'sinus', 'CT PARANASAL SINUSES — normal', 'Native', [[F, ['The maxillary, ethmoid, frontal and sphenoid sinuses are clear and well pneumatized.', 'The ostiomeatal complexes are patent bilaterally.', 'The nasal septum is midline. Normal turbinates.', 'No bony erosion.']],
+      [I, ['Normal CT of the paranasal sinuses.']]], 'pns sinus'),
+    B('ct-pns-sinusitis', 'CT', 'sinus', 'CT PARANASAL SINUSES — chronic sinusitis', 'Native', [[F, ['Mucosal thickening of both maxillary sinuses and the anterior ethmoid air cells, more on the [right/left].', 'Obstruction of the [right/left] ostiomeatal complex.', 'Deviated nasal septum to the [right/left] with a bony spur. Hypertrophy of the inferior turbinates.', 'No bony erosion or expansion.']],
+      [I, ['Bilateral chronic maxillary and ethmoid sinusitis with ostiomeatal obstruction.', 'Deviated nasal septum.']]], 'sinusitis dns'),
+    B('ct-chest-normal', 'CT', 'chest', 'CT CHEST (HRCT) — normal', 'Native', [[F, ['Normal lung parenchyma with no consolidation, nodule or ground-glass opacity.', 'No interstitial lung disease. No bronchiectasis.', 'The trachea and main bronchi are patent.', 'No pleural or pericardial effusion.', 'No mediastinal or hilar lymphadenopathy. Normal heart size.']],
+      [I, ['Normal CT of the chest.']]], 'lung hrct'),
+    B('ct-chest-pneumonia', 'CT', 'chest', 'CT CHEST — pneumonia (consolidation)', 'Native', [[F, ['Area of consolidation with air bronchograms in the [right lower lobe], with surrounding ground-glass opacity.', 'No cavitation. No lung mass.', '[Small] [right] pleural effusion.', 'Reactive mediastinal lymph nodes measuring up to __ mm in short axis.']],
+      [I, ['[Right lower lobe] consolidation in keeping with pneumonia.', 'Follow-up imaging after treatment is recommended to document resolution.']]], 'pneumonia infection'),
+    B('ct-abd-normal', 'CT', 'abdomen', 'CT ABDOMEN & PELVIS with IV contrast — normal', 'Contrast', [[F, ['The liver is normal in size and attenuation with no focal lesion. No biliary dilatation.', 'Normal gallbladder, spleen, pancreas and adrenal glands.', 'Both kidneys are normal in size and enhancement. No hydronephrosis or calculi.', 'No bowel wall thickening or obstruction. Normal appendix.', 'No free fluid or free air. No abdominal or pelvic lymphadenopathy.', 'Normal urinary bladder and pelvic organs.']],
+      [I, ['Normal contrast-enhanced CT of the abdomen and pelvis.']]], 'abdominal pain'),
+    B('ct-kub-stone', 'CT', 'abdomen', 'CT KUB (non-contrast) — ureteric stone', 'Native', [[F, ['A __ mm calculus (density ~ __ HU) in the [right/left] [proximal/distal] ureter, causing [mild/moderate] hydroureteronephrosis upstream.', 'Mild perinephric fat stranding on the same side.', 'The contralateral kidney and ureter are normal [with a small non-obstructing __ mm lower pole calculus].', 'Normal urinary bladder.']],
+      [I, ['[Right/Left] ureteric calculus causing [mild] obstructive uropathy as described.']]], 'renal colic stone'),
+    B('ct-appendicitis', 'CT', 'abdomen', 'CT ABDOMEN — acute appendicitis', 'Contrast', [[F, ['The appendix is dilated (diameter __ mm) with wall thickening and enhancement and surrounding fat stranding.', '[An appendicolith is seen at its base.]', 'No periappendiceal abscess. No free air.', 'Small amount of free fluid in the right iliac fossa / pelvis.']],
+      [I, ['CT features of acute appendicitis. Surgical correlation is advised.']]], 'rif pain'),
+    B('ct-cspine-trauma', 'CT', 'spine', 'CT CERVICAL SPINE (trauma) — no fracture', 'Native', [[F, ['Normal alignment of the cervical vertebrae.', 'No fracture or dislocation from the craniocervical junction to T1.', 'Normal prevertebral soft tissue thickness.', 'Degenerative changes [mild disc space narrowing and osteophytes at C5-C6].']],
+      [I, ['No acute cervical spine fracture or malalignment.']]], 'trauma rta'),
+
+    /* ---------------- US ---------------- */
+    B('us-abd-normal', 'US', 'abdomen', 'ABDOMINAL ULTRASOUND — normal', 'Native', [[F, ['Liver: normal size (__ cm) with homogeneous echotexture and smooth outline. No focal lesion. No intrahepatic biliary dilatation.', 'Gallbladder: well distended with thin wall. No stones. Common bile duct __ mm.', 'Pancreas and spleen (__ cm): normal.', 'Right kidney __ cm and left kidney __ cm: normal size and corticomedullary differentiation. No stones or hydronephrosis.', 'Urinary bladder: normal wall, no stones. No free fluid.']],
+      [I, ['Normal abdominal ultrasound.']]], 'abdomen sonar'),
+    B('us-fatty-liver', 'US', 'abdomen', 'ABDOMINAL ULTRASOUND — fatty liver', 'Native', [[F, ['The liver is [mildly enlarged, __ cm] with diffusely increased echogenicity and reduced visualization of the portal vein walls and diaphragm, in keeping with fatty infiltration grade [I/II/III].', 'No focal hepatic lesion. Normal portal vein diameter.', 'Gallbladder, pancreas, spleen and both kidneys are normal.']],
+      [I, ['Fatty liver, grade [I/II/III].', 'Advise correlation with liver function tests and lipid profile.']]], 'steatosis hepatomegaly'),
+    B('us-gallstones', 'US', 'abdomen', 'ULTRASOUND — gallstones / cholecystitis', 'Native', [[F, ['Multiple mobile echogenic calculi with posterior acoustic shadowing within the gallbladder, the largest measuring __ mm.', 'The gallbladder wall is [normal / thickened __ mm with pericholecystic fluid and positive sonographic Murphy sign].', 'Common bile duct is not dilated (__ mm).', 'Liver, pancreas, spleen and kidneys are unremarkable.']],
+      [I, ['Cholelithiasis [with sonographic features of acute cholecystitis].']]], 'gallbladder stones'),
+    B('us-kidney-stone', 'US', 'abdomen', 'ULTRASOUND KUB — renal stone with hydronephrosis', 'Native', [[F, ['[Right/Left] kidney: normal size (__ cm) with [mild/moderate] hydronephrosis and a __ mm echogenic calculus with posterior shadowing at the [pelviureteric junction / lower pole].', 'The contralateral kidney is normal in size and echotexture with no hydronephrosis.', 'The urinary bladder is normal. [The ureteric jets are seen.]']],
+      [I, ['[Right/Left] renal calculus with [mild] hydronephrosis.']]], 'kub nephrolithiasis'),
+    B('us-pelvis-female-normal', 'US', 'pelvis', 'PELVIC ULTRASOUND (female, transabdominal) — normal', 'Native', [[F, ['The uterus is anteverted, normal in size (__ × __ × __ cm) with homogeneous myometrium. No fibroids.', 'Endometrial thickness __ mm, appropriate for the menstrual phase.', 'Right ovary __ × __ cm and left ovary __ × __ cm: normal size with follicles.', 'No adnexal mass. No free fluid in the pouch of Douglas.']],
+      [I, ['Normal pelvic ultrasound.']]], 'uterus ovary gynecology'),
+    B('us-early-pregnancy', 'US', 'pelvis', 'OBSTETRIC ULTRASOUND — early intrauterine pregnancy', 'Native', [[F, ['Single intrauterine gestational sac with a yolk sac and a single live embryo.', 'Crown-rump length (CRL) __ mm corresponding to __ weeks __ days of gestation.', 'Fetal heart activity is present (__ bpm).', 'No subchorionic hematoma. Both ovaries are normal. No free fluid.', 'Estimated date of delivery (EDD): __/__/____.']],
+      [I, ['Single live intrauterine pregnancy of __ weeks __ days by CRL.']]], 'pregnancy obstetric crl'),
+    B('us-thyroid-normal', 'US', 'sinus', 'THYROID ULTRASOUND — normal', 'Native', [[F, ['Right lobe __ × __ × __ cm and left lobe __ × __ × __ cm, isthmus __ mm: normal size.', 'Homogeneous echotexture with normal vascularity on color Doppler.', 'No thyroid nodules. No cervical lymphadenopathy.']],
+      [I, ['Normal thyroid ultrasound.']]], 'thyroid neck'),
+    B('us-thyroid-nodule', 'US', 'sinus', 'THYROID ULTRASOUND — thyroid nodule (TI-RADS)', 'Native', [[F, ['A [solid / mixed] [hypoechoic / isoechoic] nodule in the [right/left] lobe measuring __ × __ × __ mm, [wider-than-tall], with [smooth] margins and [no] microcalcifications.', 'ACR TI-RADS points: __ → TR __.', 'The remaining thyroid parenchyma is homogeneous. No suspicious cervical lymph nodes.']],
+      [I, ['[Right/Left] thyroid nodule, ACR TI-RADS TR __. Management according to TI-RADS size criteria (FNA / follow-up).']]], 'nodule tirads goiter'),
+    B('us-breast-normal', 'US', 'breast', 'BREAST ULTRASOUND — normal (BI-RADS 1)', 'Native', [[F, ['Both breasts show normal fibroglandular tissue.', 'No solid or cystic lesion. No ductal dilatation.', 'Both axillae show normal lymph nodes with preserved fatty hila.']],
+      [I, ['Normal breast ultrasound. BI-RADS 1.']]], 'breast birads'),
+    B('us-scrotum-normal', 'US', 'pelvis', 'SCROTAL ULTRASOUND — normal', 'Native', [[F, ['Right testis __ × __ cm and left testis __ × __ cm: normal size and homogeneous echotexture with normal vascularity.', 'Normal epididymis bilaterally.', 'No hydrocele. No varicocele (no dilated veins on Valsalva).']],
+      [I, ['Normal scrotal ultrasound.']]], 'testis scrotum'),
+    B('us-dvt', 'US', 'vascular', 'LOWER LIMB VENOUS DOPPLER — no DVT', 'Native', [[F, ['The common femoral, femoral, popliteal and calf veins of the [right/left] lower limb are fully compressible.', 'Normal phasic flow with augmentation. No intraluminal thrombus.', 'Great saphenous vein is patent.']],
+      [I, ['No evidence of deep venous thrombosis in the [right/left] lower limb.']]], 'dvt doppler venous'),
+
+    /* ---------------- X-RAY ---------------- */
+    B('xr-chest-normal', 'X-RAY', 'chest', 'CHEST X-RAY (PA) — normal', 'Native', [[F, ['Both lung fields are clear. No consolidation or mass.', 'Normal hila. The trachea is central.', 'Cardiothoracic ratio within normal limits.', 'Both costophrenic angles are sharp. No pleural effusion or pneumothorax.', 'Normal visualized bony thorax.']],
+      [I, ['Normal chest radiograph.']]], 'cxr chest'),
+    B('xr-chest-pneumonia', 'X-RAY', 'chest', 'CHEST X-RAY — pneumonia', 'Native', [[F, ['Patchy airspace opacity in the [right lower zone] with air bronchograms.', 'Normal heart size. Clear [left] lung.', '[Blunting of the right costophrenic angle suggesting a small effusion.]']],
+      [I, ['[Right lower zone] consolidation, likely pneumonia. Follow-up film after treatment is recommended.']]], 'consolidation infection'),
+    B('xr-chest-cardiomegaly', 'X-RAY', 'chest', 'CHEST X-RAY — cardiomegaly with pleural effusion', 'Native', [[F, ['Enlarged cardiac silhouette (cardiothoracic ratio ~ 0.__).', 'Upper lobe pulmonary venous diversion and interstitial (Kerley B) lines.', 'Bilateral pleural effusions, more on the [right].']],
+      [I, ['Cardiomegaly with features of pulmonary venous congestion and bilateral pleural effusions. Clinical correlation (heart failure) is advised.']]], 'heart failure effusion'),
+    B('xr-lspine-degenerative', 'X-RAY', 'spine', 'LUMBOSACRAL SPINE X-RAY — degenerative changes', 'Native', [[F, ['Straightening of the lumbar lordosis.', 'Reduced disc space height at L4-L5 and L5-S1 with anterior osteophytes and endplate sclerosis.', 'Normal vertebral body heights. No fracture. No spondylolisthesis.', 'The sacroiliac joints are normal.']],
+      [I, ['Lumbar spondylosis with degenerative disc disease at L4-L5 and L5-S1. MRI is advised if radicular symptoms are present.']]], 'spondylosis back pain'),
+    B('xr-knee-oa', 'X-RAY', 'msk', 'KNEE X-RAY — osteoarthritis', 'Native', [[F, ['Narrowing of the [medial] tibiofemoral joint space.', 'Marginal osteophytes and subchondral sclerosis of the femoral condyles and tibial plateau.', 'Osteophytes at the patellofemoral joint.', 'No fracture. No joint effusion on this film.']],
+      [I, ['[Moderate] osteoarthritis of the knee, predominantly medial compartment.']]], 'osteoarthritis'),
+    B('xr-wrist-fracture', 'X-RAY', 'msk', 'WRIST X-RAY — distal radius fracture', 'Native', [[F, ['Transverse fracture of the distal radial metaphysis about __ cm from the articular surface with [dorsal] angulation and displacement (Colles-type).', '[Associated ulnar styloid fracture.]', '[No] intra-articular extension. The carpal bones are intact.']],
+      [I, ['Distal radius fracture as described.']]], 'colles fracture trauma'),
+    B('xr-abdomen-obstruction', 'X-RAY', 'abdomen', 'ABDOMEN X-RAY (erect / supine) — small bowel obstruction', 'Native', [[F, ['Multiple dilated small bowel loops (up to __ cm) with air-fluid levels on the erect film.', 'Paucity of gas in the colon.', 'No free air under the diaphragm.']],
+      [I, ['Features suggestive of small bowel obstruction. Clinical and surgical correlation is advised.']]], 'obstruction air fluid levels'),
+    B('xr-pns-sinusitis', 'X-RAY', 'sinus', "PARANASAL SINUS X-RAY (Waters' view) — maxillary sinusitis", 'Native', [[F, ['Mucosal thickening / opacification of the [right/both] maxillary sinus(es) [with an air-fluid level].', 'The frontal sinuses are clear. Nasal septum is [midline / deviated].']],
+      [I, ['[Right / bilateral] maxillary sinusitis.']]], 'waters sinus'),
+    B('xr-cspine-normal', 'X-RAY', 'spine', 'CERVICAL SPINE X-RAY — normal', 'Native', [[F, ['Normal cervical lordosis and alignment.', 'Normal vertebral body heights and disc spaces.', 'No fracture. Normal prevertebral soft tissue.', 'The odontoid peg is intact.']],
+      [I, ['Normal cervical spine radiograph.']]], 'neck'),
+    B('xr-pelvis-normal', 'X-RAY', 'msk', 'PELVIS / HIPS X-RAY — normal', 'Native', [[F, ['Normal bony pelvis. Both hip joints show preserved joint spaces.', 'Normal femoral heads and necks. No fracture.', 'The sacroiliac joints and pubic symphysis are normal.']],
+      [I, ['Normal pelvic radiograph.']]], 'hip pelvis'),
+  ];
+  // the reports are in English: the "IMPRESSION/FINDINGS" style matches the existing reports of the department
+  window.RW_Library = { MODALITIES, REGIONS, regionName, normalizeModality, detectRegion, titleOf, textHash, entryFromReport, topSentences, search, plain, BUILTIN };
+})();
 /* ==================== Main Application ==================== */
 (function () {
   'use strict';
@@ -3671,7 +3904,7 @@ window.RW_LEXICON = (function () {
   /* ================= State / Settings ================= */
   const DEFAULTS = {
     testers: ['هيثم', 'صفاء', 'كرار', 'سلام'],
-    testTypes: ['MRI', 'CT'],
+    testTypes: ['MRI', 'CT', 'US', 'X-RAY'],
     contrasts: ['Native', 'Contrast'],
     notes: ['بدون تقرير', 'تقرير فقط', 'فقط صبغة', 'فحص الاول', 'فحص الثاني', 'فحص الثالث', 'مجاني', 'نسبة'],
     prices: { 'MRI|Native': 75, 'MRI|Contrast': 125, 'CT|Native': 60, 'CT|Contrast': 125 },
@@ -3680,6 +3913,7 @@ window.RW_LEXICON = (function () {
     receiptThanks: 'شكرا لاختيارك مركزنا .. نعمل دائما لخدمتكم',
     waMessage: 'مرحباً {name}\nنرفق لكم تقرير فحص {exam} بتاريخ {date}.\nالطبيب المحول: {doctor}\nالطبيب المختص: {signer}\n{hospital}',
     autoPdfOnPrint: false,
+    autoLibrary: true,
     hospitalName: 'مستشفى الشفاء الاهلي',
     hospitalUnit: 'قسم الاشعة والرنين والمفراس',
     // report writing
@@ -3702,7 +3936,7 @@ window.RW_LEXICON = (function () {
   // Firebase / server settings: Service only (an Admin sees them only until the first Service account exists)
   const canSeeServer = () => isService() || (isAdmin() && !S.hasService);
   // Member (مستخدم) role: register patients, find old reports, write/print reports — nothing else.
-  const MEMBER_ROUTES = new Set(['home', 'new', 'today', 'search', 'write', 'password', 'signature']);
+  const MEMBER_ROUTES = new Set(['home', 'new', 'today', 'search', 'write', 'password', 'signature', 'library']);
   const canRoute = r => isAdmin() || MEMBER_ROUTES.has(r);
   const canViewArchive = () => isAdmin();
   const Spell = RW_Spell.createEngine();
@@ -3757,6 +3991,42 @@ window.RW_LEXICON = (function () {
     return entry;
   }
 
+  /* ================= Reference library (MRI · CT · US · X-RAY) ================= */
+  /** add / update the anonymous library entry of a saved report (one entry per report, kept in sync with edits) */
+  async function libraryFromReport(p) {
+    if (S.settings.autoLibrary === false) return;
+    const id = `rep-${p.PID}`;
+    const old = await DB.get('referenceReports', id);
+    if (!hasText(p.RTXT)) { if (old) await DB.del('referenceReports', id); return; }
+    const e = RW_Library.entryFromReport(p, S.user ? S.user.UserName : '');
+    if (old) {
+      if (old.Hash === e.Hash && old.Modality === e.Modality) return;
+      Object.assign(e, { Favorite: old.Favorite, Uses: old.Uses, Keywords: old.Keywords, CreatedAt: old.CreatedAt, RegionManual: old.RegionManual, TitleManual: old.TitleManual,
+        Region: old.RegionManual ? old.Region : e.Region, Title: old.TitleManual ? old.Title : e.Title });
+    }
+    await DB.put('referenceReports', e);
+  }
+  /** seed built-in references (never re-adds ones an admin deleted) and add all earlier reports once */
+  async function initLibrary() {
+    try {
+      const have = new Set((await DB.all('referenceReports')).map(e => e.id));
+      const removed = new Set(S.settings.libraryRemoved || []);
+      const add = RW_Library.BUILTIN.filter(b => !have.has(b.id) && !removed.has(b.id));
+      if (add.length) await DB.bulkPut('referenceReports', add);
+      if (!S.settings.libraryBackfilled && S.settings.autoLibrary !== false) {
+        const rows = (await DB.all('patients')).filter(x => hasText(x.RTXT) && !have.has(`rep-${x.PID}`))
+          .map(x => RW_Library.entryFromReport(x, x.ReportBy || x.UpdatedBy || x.NUSER || ''));
+        for (let i = 0; i < rows.length; i += 300) await DB.bulkPut('referenceReports', rows.slice(i, i + 300));
+        await saveSetting('libraryBackfilled', new Date().toISOString());
+        if (rows.length) Acct.log({ user: 'system', action: 'Library updated', description: `اضافة ${rows.length} تقرير سابق الى المكتبة المرجعية` }).catch(() => {});
+      }
+    } catch (e) { console.error('library init', e); }
+  }
+  const modOptions = sel => RW_Library.MODALITIES.map(([v, l]) => `<option value="${v}" ${v === sel ? 'selected' : ''}>${esc(l)}</option>`).join('');
+  const regOptions = (sel, all = 'كل المناطق') => `<option value="">${all}</option>` + RW_Library.REGIONS.map(([v, l]) => `<option value="${v}" ${v === sel ? 'selected' : ''}>${esc(l)}</option>`).join('');
+  const SRC_AR = { builtin: 'مرجع جاهز', report: 'من تقاريرنا', user: 'مضاف يدوياً', import: 'مستورد' };
+  const libBadges = e => `<span class="badge">${esc(e.Modality)}</span><span class="badge local">${esc(RW_Library.regionName(e.Region))}</span><span class="badge src-${esc(e.Source)}">${SRC_AR[e.Source] || esc(e.Source)}</span>${e.Contrast ? `<span class="badge">${esc(e.Contrast)}</span>` : ''}${e.Favorite ? '<span class="fav-on" title="مفضلة">⭐</span>' : ''}`;
+
   /* ================= Spelling engine bootstrap ================= */
   S.spellReady = false;
   async function initSpell() {
@@ -3806,6 +4076,7 @@ window.RW_LEXICON = (function () {
     ['today', 'مرضى اليوم', 'today'],
     ['all', 'كل المرضى', 'all'],
     ['search', 'البحث في النظام', 'search'],
+    ['library', 'المكتبة المرجعية', 'book'],
     ['accounting', 'المحاسبة والتقارير المالية', 'chart', true],
     ['closing', 'إغلاق الشهر والأرشيف', 'archive', 'archive'],
     ['templates', 'قوالب الطباعة', 'print', true],
@@ -3824,6 +4095,7 @@ window.RW_LEXICON = (function () {
     admin: 'ادوات النظام',
     accounting: 'المحاسبة والتقارير المالية',
     templates: 'قوالب الطباعة',
+    library: 'المكتبة المرجعية للتقارير',
     signature: 'توقيعي واعدادات PDF',
     closing: 'إغلاق الشهر والأرشيف الشهري',
     archive: 'الأرشيف الشهري',
@@ -4123,6 +4395,7 @@ window.RW_LEXICON = (function () {
     ];
     if (isAdmin()) tiles.push(['accounting', 'chart', 'المحاسبة', 'ملخصات مالية يومية وشهرية وسنوية']);
     if (canViewArchive()) tiles.push(['closing', 'archive', 'إغلاق الشهر والأرشيف', `الشهر الحالي: ${STATUS_AR[(period && period.Status) || 'Open']}`]);
+    tiles.push(['library', 'book', 'المكتبة المرجعية', 'تقارير مرجعية وكل التقارير المحفوظة']);
     if (isAdmin()) tiles.push(['templates', 'print', 'قوالب الطباعة', 'تصميم التقرير والوصل والفاتورة']);
     if (isAdmin()) tiles.push(['admin', 'admin', 'ادوات النظام', 'المستخدمين، القاموس، الاعدادات والنسخ']);
 
@@ -4229,6 +4502,7 @@ window.RW_LEXICON = (function () {
         <a class="tile" href="#new"><div class="tile-ico">${ICO.plus}</div><div class="tile-txt">تسجيل مريض جديد<small>تسجيل الفحص وطباعة الوصل</small></div></a>
         <a class="tile" href="#today"><div class="tile-ico">${ICO.today}</div><div class="tile-txt">كتابة تقارير اليوم<small>${pend.length} تقرير بانتظار الكتابة من ${todays.length}</small></div></a>
         <a class="tile" href="#search"><div class="tile-ico">${ICO.search}</div><div class="tile-txt">البحث عن تقرير سابق<small>بالاسم، الهاتف، التسلسل او نص التقرير</small></div></a>
+        <a class="tile" href="#library"><div class="tile-ico">${ICO.book}</div><div class="tile-txt">المكتبة المرجعية<small>تقارير مرجعية MRI · CT · US · X-RAY</small></div></a>
       </div>
       <div class="card" style="padding:0;overflow:hidden">
         <div class="row" style="padding:14px 16px;border-bottom:1px solid var(--border)"><h2 style="margin:0">تقارير اليوم بانتظار الكتابة (${pend.length})</h2></div>
@@ -4400,7 +4674,7 @@ window.RW_LEXICON = (function () {
     const autoPrice = () => {
       if (priceTouched) return;
       const v = st.prices[`${f.TestType.value}|${f.Contrast.value}`];
-      if (v != null) f.PRICE.value = v;
+      f.PRICE.value = v != null ? v : '';
       updatePriceTag();
     };
     f.PRICE.oninput = () => { priceTouched = true; updatePriceTag(); };
@@ -4578,7 +4852,7 @@ window.RW_LEXICON = (function () {
         ${readOnly ? ' التقرير للقراءة فقط حسب الاعدادات.' : ' يمكن اكمال نص التقرير، وكل تعديل يسجل في سجل التدقيق. البيانات المالية مقفلة.'}</div></div>` : ''}
 
       <div class="mobile-tabs" id="m-tabs">
-        <button data-p="info">المريض</button><button data-p="editor" class="active">المحرر</button><button data-p="assist">المساعد</button><button data-p="preview">معاينة A4</button>
+        <button data-p="info">المريض</button><button data-p="editor" class="active">المحرر</button><button data-p="assist">المساعد</button><button data-p="preview">معاينة A4</button><button data-p="lib">📚 المرجع</button>
       </div>
 
       <div class="ws3 layout-${esc(st.editorLayout || '3col')}" id="ws" style="--side-w:${sideW}px" data-mpanel="editor">
@@ -4703,6 +4977,7 @@ window.RW_LEXICON = (function () {
           <div class="side-tabs" id="side-tabs">
             <button data-t="assist" class="${sideTab === 'assist' ? 'active' : ''}">المساعد الذكي <span id="qa-badge" class="tab-count num"></span></button>
             <button data-t="preview" class="${sideTab === 'preview' ? 'active' : ''}">معاينة A4</button>
+            <button data-t="lib" class="${sideTab === 'lib' ? 'active' : ''}">📚 المرجع</button>
           </div>
           <div class="side-body panel-assist ${sideTab === 'assist' ? '' : 'hidden'}" id="side-assist">
             <div class="qa-summary" id="qa-summary"></div>
@@ -4714,6 +4989,16 @@ window.RW_LEXICON = (function () {
             <p class="muted tiny" id="spell-state"></p>
           </div>
           <div class="side-body panel-preview ${sideTab === 'preview' ? '' : 'hidden'}" id="side-preview"><div id="pv"></div></div>
+          <div class="side-body panel-lib ${sideTab === 'lib' ? '' : 'hidden'}" id="side-lib">
+            <div class="lib-filters">
+              <select id="lb-mod" aria-label="نوع الفحص">${modOptions(RW_Library.normalizeModality(p.TestType))}</select>
+              <select id="lb-reg" aria-label="المنطقة">${regOptions(hasText(p.RTXT) ? RW_Library.detectRegion(p.RTXT) : '')}</select>
+              <input id="lb-q" class="ltr" placeholder="بحث: disc, fatty liver, fracture…">
+              <label class="chk"><input type="checkbox" id="lb-fav"> ⭐ المفضلة</label>
+            </div>
+            <div id="lb-sent" class="lb-sent"></div>
+            <div id="lb-res" class="lb-res"></div>
+          </div>
         </aside>
       </div>
       <div id="sp-menu" class="sp-menu hidden" role="menu"></div>`;
@@ -5122,6 +5407,7 @@ window.RW_LEXICON = (function () {
         await Acct.logEdit(latest, rec, S.user.UserName, info);
         if (pendingSign) Acct.log({ user: S.user.UserName, action: 'Report signed', period: rec.PeriodKey || '', recordId: rec.PID, description: `${rec.SignerName || ''} — ${rec.SignedAt || ''}` }).catch(() => {});
         pendingSign = null; showSign(rec);
+        libraryFromReport(rec).catch(e => console.warn('library', e));
         Dict.learnOnSave(baseRec.RTXT, rec.RTXT).catch(() => {});
         baseRec = rec;
         dirty = false; lastSavedAt = nowTime().slice(0, 5) + (auto ? ' (تلقائي)' : '');
@@ -5227,13 +5513,67 @@ window.RW_LEXICON = (function () {
     });
     drawPhotos();
 
+    /* ---------- reference library tab: similar reports + frequent sentences ---------- */
+    let libAll = null, libRes = [], libSent = [];
+    const drawLib = async () => {
+      if (!libAll) libAll = (await DB.all('referenceReports')).filter(e => e.id !== `rep-${p.PID}`);
+      const mod = $('#lb-mod').value, reg = $('#lb-reg').value, q = $('#lb-q').value.trim(), fav = $('#lb-fav').checked;
+      libRes = RW_Library.search(libAll, { modality: mod, region: reg, q, favorites: fav }).slice(0, 60);
+      libSent = q || fav ? [] : RW_Library.topSentences(RW_Library.search(libAll, { modality: mod, region: reg }), 24);
+      $('#lb-sent').innerHTML = libSent.length ? `<div class="tiny muted">جمل متكررة في تقارير ${esc(mod)}${reg ? ' — ' + esc(RW_Library.regionName(reg)) : ''} (اضغط للادراج مكان المؤشر)</div>
+        <div class="lb-chips">${libSent.map((x, i) => `<button class="lb-chip" data-s="${i}" title="ورد في ${x.n} تقرير" ${readOnly ? 'disabled' : ''}>${esc(x.text)}</button>`).join('')}</div>` : '';
+      $('#lb-res').innerHTML = `<div class="tiny muted">${libRes.length} نتيجة من ${libAll.length} في المكتبة</div>` + (libRes.map((e, i) => `<div class="lb-item" data-i="${i}">
+          <div class="lb-head"><b class="ltr-inline">${esc(e.Title || '(بدون عنوان)')}</b></div>
+          <div class="lb-badges">${libBadges(e)}</div>
+          <div class="lb-snip ltr-inline">${esc(RW_Library.plain(e.Html).replace(/\n/g, ' · ').slice(0, 170))}…</div>
+          <div class="lb-actions">
+            <button class="btn tiny ghost" data-a="view">عرض</button>
+            <button class="btn tiny soft" data-a="append" ${readOnly ? 'disabled' : ''}>اضافة للنهاية</button>
+            <button class="btn tiny soft" data-a="replace" ${readOnly ? 'disabled' : ''}>استبدال النص</button>
+            <button class="btn tiny ghost" data-a="fav" title="مفضلة">${e.Favorite ? '★' : '☆'}</button>
+          </div>
+          <div class="lb-full hidden" dir="ltr"></div></div>`).join('') || `<div class="empty-state small">${ICO.book}<p>لا توجد تقارير مطابقة</p></div>`);
+    };
+    let libT = null;
+    $('#lb-q').oninput = () => { clearTimeout(libT); libT = setTimeout(drawLib, 250); };
+    $('#lb-mod').onchange = $('#lb-reg').onchange = $('#lb-fav').onchange = () => drawLib();
+    $('#side-lib').addEventListener('mousedown', e => { if (e.target.closest('.lb-chip')) e.preventDefault(); });
+    $('#side-lib').addEventListener('click', async e => {
+      const chip = e.target.closest('.lb-chip');
+      if (chip) {
+        const t = libSent[+chip.dataset.s]; if (!t || readOnly) return;
+        restoreSel();
+        if (!savedRange) { const r = document.createRange(); r.selectNodeContents(ed); r.collapse(false); selectRange(r); }
+        document.execCommand('insertText', false, t.text + ' '); afterEdit(); saveSel();
+        return;
+      }
+      const b = e.target.closest('button[data-a]'); if (!b) return;
+      const it = b.closest('.lb-item'); const entry = libRes[+it.dataset.i]; if (!entry) return;
+      const a = b.dataset.a;
+      if (a === 'view') { const full = $('.lb-full', it); full.innerHTML = full.classList.contains('hidden') ? sanitize(entry.Html) : ''; full.classList.toggle('hidden'); return; }
+      if (a === 'fav') { entry.Favorite = !entry.Favorite; await DB.put('referenceReports', { ...entry }); drawLib(); return; }
+      if (readOnly) return;
+      if (a === 'replace' && hasText(ed.innerHTML)) {
+        const ok = await showModal({ title: 'استبدال نص التقرير', message: `سيتم استبدال النص الحالي بـ «${entry.Title}». يمكن التراجع بـ Ctrl+Z.`, confirmText: 'استبدال' });
+        if (!ok) return;
+      }
+      ed.focus(); const r = document.createRange(); r.selectNodeContents(ed); if (a === 'append') r.collapse(false); selectRange(r);
+      document.execCommand('insertHTML', false, (a === 'append' && hasText(ed.innerHTML) ? '<div><br></div>' : '') + sanitize(entry.Html));
+      afterEdit();
+      entry.Uses = (entry.Uses || 0) + 1; DB.put('referenceReports', { ...entry }).catch(() => {});
+      toast(a === 'append' ? 'تمت الاضافة — عدّل النص حسب الحالة' : 'تم الاستبدال — عدّل النص حسب الحالة');
+    });
+    if (sideTab === 'lib') drawLib();
+
     /* ---------- layout: side tabs, resizer, mobile panels, focus mode ---------- */
     const setSide = t => {
       sideTab = t; Store.set('rw.sideTab', t);
       $$('#side-tabs button').forEach(b => b.classList.toggle('active', b.dataset.t === t));
       $('#side-assist').classList.toggle('hidden', t !== 'assist'); $('#side-preview').classList.toggle('hidden', t !== 'preview');
+      $('#side-lib').classList.toggle('hidden', t !== 'lib');
       if (innerWidth <= 1100) setMobile(t);
       if (t === 'preview') renderPreview();
+      if (t === 'lib') drawLib();
     };
     const setMobile = t => {
       $('#ws').dataset.mpanel = t;
@@ -5241,7 +5581,7 @@ window.RW_LEXICON = (function () {
       if (t === 'preview') renderPreview();
     };
     $('#side-tabs').onclick = e => { const b = e.target.closest('button[data-t]'); if (b) setSide(b.dataset.t); };
-    $('#m-tabs').onclick = e => { const b = e.target.closest('button[data-p]'); if (!b) return; setMobile(b.dataset.p); if (b.dataset.p === 'assist' || b.dataset.p === 'preview') setSide(b.dataset.p); };
+    $('#m-tabs').onclick = e => { const b = e.target.closest('button[data-p]'); if (!b) return; setMobile(b.dataset.p); if (['assist', 'preview', 'lib'].includes(b.dataset.p)) setSide(b.dataset.p); };
     const rz = $('#resizer');
     rz.addEventListener('pointerdown', e => {
       e.preventDefault(); rz.setPointerCapture(e.pointerId);
@@ -5955,7 +6295,7 @@ window.RW_LEXICON = (function () {
     'Month opened': 'فتح شهر', 'Month closed': 'اغلاق شهر', 'Month reopened': 'اعادة فتح شهر', 'Closing snapshot generated': 'توليد لقطة الاغلاق',
     'Financial correction': 'تصحيح مالي', 'Patient added to historical period': 'اضافة مريض لفترة سابقة', 'Patient record changed': 'تعديل سجل مريض',
     'Sync conflict': 'تعارض مزامنة', 'Sync enabled': 'تفعيل المزامنة', 'User changed': 'تعديل المستخدمين', 'Template changed': 'تعديل قوالب الطباعة',
-    'Report sent': 'ارسال تقرير', 'Report PDF saved': 'حفظ تقرير PDF', 'Report signed': 'توقيع تقرير',
+    'Report sent': 'ارسال تقرير', 'Library updated': 'تحديث المكتبة المرجعية', 'Report PDF saved': 'حفظ تقرير PDF', 'Report signed': 'توقيع تقرير',
     'Archive exported': 'تصدير أرشيف', 'Archive restored': 'استرجاع أرشيف', 'Patient deleted': 'حذف مريض', 'Database migrated': 'ترقية قاعدة البيانات',
     'Report changed in closed period': 'تعديل تقرير في شهر مغلق', 'Backup restored': 'استرجاع نسخة احتياطية', 'Dictionary changed': 'تعديل القاموس',
   };
@@ -6159,6 +6499,113 @@ window.RW_LEXICON = (function () {
     };
     preview();
   };
+
+  /* ================= Reference library page ================= */
+  routes.library = async function (arg) {
+    const admin = isAdmin();
+    if (arg && (arg === 'new' || arg.startsWith('edit:'))) return admin ? libraryEditor(arg === 'new' ? null : arg.slice(5)) : go('library');
+    const all = await DB.all('referenceReports');
+    const F = routes.library._f || (routes.library._f = { mod: '', reg: '', src: '', q: '', fav: false });
+    const cnt = m => all.filter(e => e.Modality === m).length;
+    view().innerHTML = `
+      <div class="page-head"><h1>${ICO.book} المكتبة المرجعية للتقارير</h1>
+        <div class="row">${admin ? `<a class="btn small" href="#library/new">＋ مرجع جديد</a>
+          <button class="btn small ghost" id="lb-export">تصدير</button><label class="btn small ghost">استيراد<input type="file" id="lb-import" accept=".json" hidden></label>
+          <button class="btn small ghost" id="lb-backfill">اضافة كل التقارير المحفوظة</button>` : ''}</div></div>
+      <div class="stats">
+        ${RW_Library.MODALITIES.map(([m, l]) => `<div class="stat lb-stat" data-m="${m}"><div class="stat-ico">${ICO.book}</div><div class="stat-body"><div class="stat-label">${esc(l)}</div><div class="stat-val num">${cnt(m)}</div></div></div>`).join('')}
+        <div class="stat"><div class="stat-ico teal">${ICO.all}</div><div class="stat-body"><div class="stat-label">من تقاريرنا المحفوظة</div><div class="stat-val num">${all.filter(e => e.Source === 'report').length}</div></div></div>
+      </div>
+      <p class="muted tiny">كل تقرير يحفظ يضاف تلقائياً هنا بدون اسم او رقم هاتف المريض${DB.cloud ? '، ويتزامن مع كل الاجهزة عبر Firebase' : ''}. استخدم المكتبة من تبويب «📚 المرجع» في شاشة كتابة التقرير.</p>
+      <div class="card row lib-filters">
+        <select id="f-mod"><option value="">كل الفحوصات</option>${modOptions(F.mod)}</select>
+        <select id="f-reg">${regOptions(F.reg)}</select>
+        <select id="f-src"><option value="">كل المصادر</option>${Object.entries(SRC_AR).map(([k, v]) => `<option value="${k}" ${F.src === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+        <input id="f-q" class="ltr" placeholder="بحث في العناوين والنصوص…" value="${esc(F.q)}" style="flex:1;min-width:180px">
+        <label class="chk"><input type="checkbox" id="f-fav" ${F.fav ? 'checked' : ''}> ⭐ المفضلة</label>
+      </div>
+      <div id="lb-list" class="lb-grid"></div>`;
+    let rows = [];
+    const draw = () => {
+      rows = RW_Library.search(all, { modality: F.mod, region: F.reg, source: F.src, q: F.q, favorites: F.fav });
+      $('#lb-list').innerHTML = `<div class="tiny muted lb-count">${rows.length} تقرير</div>` + rows.slice(0, 300).map((e, i) => `<div class="card lb-card" data-i="${i}">
+          <div class="lb-head"><b class="ltr-inline">${esc(e.Title || '(بدون عنوان)')}</b></div>
+          <div class="lb-badges">${libBadges(e)}${e.Uses ? `<span class="tiny muted">استخدم ${e.Uses} مرة</span>` : ''}${e.AgeGroup ? `<span class="tiny muted">${esc(e.AgeGroup)}</span>` : ''}</div>
+          <div class="lb-snip ltr-inline">${esc(RW_Library.plain(e.Html).replace(/\n/g, ' · ').slice(0, 230))}…</div>
+          <div class="lb-actions"><button class="btn tiny ghost" data-a="view">عرض</button><button class="btn tiny ghost" data-a="copy">نسخ النص</button><button class="btn tiny ghost" data-a="fav">${e.Favorite ? '★' : '☆'}</button>
+            ${admin ? `<a class="btn tiny ghost" href="#library/edit:${encodeURIComponent(e.id)}">تعديل</a><button class="btn tiny red" data-a="del">حذف</button>` : ''}
+            ${admin && e.PID ? `<a class="btn tiny ghost" href="#write/${e.PID}">التقرير الاصلي</a>` : ''}</div>
+          <div class="lb-full hidden" dir="ltr"></div></div>`).join('');
+    };
+    const sync = () => { F.mod = $('#f-mod').value; F.reg = $('#f-reg').value; F.src = $('#f-src').value; F.q = $('#f-q').value.trim(); F.fav = $('#f-fav').checked; draw(); };
+    ['#f-mod', '#f-reg', '#f-src', '#f-fav'].forEach(x => { $(x).onchange = sync; });
+    let t = null; $('#f-q').oninput = () => { clearTimeout(t); t = setTimeout(sync, 250); };
+    $$('.lb-stat').forEach(st => { st.style.cursor = 'pointer'; st.onclick = () => { $('#f-mod').value = st.dataset.m; sync(); }; });
+    $('#lb-list').addEventListener('click', async e => {
+      const b = e.target.closest('button[data-a]'); if (!b) return;
+      const card = b.closest('.lb-card'); const entry = rows[+card.dataset.i]; if (!entry) return;
+      if (b.dataset.a === 'view') { const f = $('.lb-full', card); f.innerHTML = f.classList.contains('hidden') ? sanitize(entry.Html) : ''; f.classList.toggle('hidden'); }
+      else if (b.dataset.a === 'copy') { try { await navigator.clipboard.writeText(RW_Library.plain(entry.Html)); toast('تم نسخ النص'); } catch (er) { toast('تعذر النسخ', 'err'); } }
+      else if (b.dataset.a === 'fav') { entry.Favorite = !entry.Favorite; await DB.put('referenceReports', { ...entry }); draw(); }
+      else if (b.dataset.a === 'del') {
+        const ok = await showModal({ title: 'حذف من المكتبة', message: `حذف «${entry.Title}» من المكتبة؟ (لا يحذف تقرير المريض)`, confirmText: 'حذف', danger: true }); if (!ok) return;
+        await DB.del('referenceReports', entry.id);
+        if (entry.Source === 'builtin') await saveSetting('libraryRemoved', [...(S.settings.libraryRemoved || []), entry.id]);
+        all.splice(all.indexOf(entry), 1); draw(); toast('تم الحذف');
+      }
+    });
+    if (admin) {
+      $('#lb-export').onclick = () => download(`library_${today()}.json`, JSON.stringify({ app: 'report-writer-library', version: 1, exported: new Date().toISOString(), entries: rows }), 'application/json');
+      $('#lb-import').onchange = async e => {
+        const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+        try {
+          const data = JSON.parse(await file.text()); const list = (data.entries || data).filter(x => x && x.Html && x.Modality);
+          if (!list.length) throw new Error('لا توجد تقارير صالحة في الملف');
+          const have = new Set(all.map(x => x.Hash || RW_Library.textHash(x.Html)));
+          const add = list.filter(x => !have.has(x.Hash || RW_Library.textHash(x.Html))).map(x => ({ ...x, id: x.Source === 'builtin' ? x.id : 'imp-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), Source: x.Source === 'builtin' ? 'builtin' : 'import', PID: undefined, Hash: RW_Library.textHash(x.Html), UpdatedAt: new Date().toISOString() }));
+          await DB.bulkPut('referenceReports', add);
+          toast(`تم استيراد ${add.length} تقرير (تم تجاهل ${list.length - add.length} مكرر)`); routes.library();
+        } catch (er) { toast(errMsg(er), 'err'); }
+      };
+      $('#lb-backfill').onclick = async () => {
+        const pts = (await DB.all('patients')).filter(x => hasText(x.RTXT));
+        let n = 0; for (const x of pts) { const before = await DB.get('referenceReports', `rep-${x.PID}`); await libraryFromReport(x); if (!before) n++; }
+        toast(`تمت مراجعة ${pts.length} تقرير، واضيف ${n} جديد`); routes.library();
+      };
+    }
+    draw();
+  };
+
+  async function libraryEditor(id) {
+    const old = id ? await DB.get('referenceReports', decodeURIComponent(id)) : null;
+    const e = old || { id: 'usr-' + Date.now().toString(36), Source: 'user', Modality: 'MRI', Region: 'brain', Contrast: '', Title: '', Keywords: '', Html: '', Favorite: false, Uses: 0, CreatedBy: S.user.UserName, CreatedAt: new Date().toISOString() };
+    view().innerHTML = `
+      <div class="page-head"><h1>${ICO.book} ${old ? 'تعديل مرجع' : 'مرجع جديد'}</h1><a class="btn small ghost" href="#library">رجوع</a></div>
+      <div class="card"><div class="grid">
+        <div class="field"><label>نوع الفحص</label><select id="le-mod">${modOptions(e.Modality)}</select></div>
+        <div class="field"><label>المنطقة</label><select id="le-reg">${regOptions(e.Region, '— اختر —')}</select></div>
+        <div class="field"><label>الصبغة</label><select id="le-con"><option value="">غير محدد</option>${['Native', 'Contrast'].map(c => `<option ${c === e.Contrast ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+        <div class="field wide"><label>العنوان</label><input id="le-title" class="ltr" value="${esc(e.Title)}" placeholder="مثال: KNEE MRI — ACL tear"></div>
+        <div class="field wide"><label>كلمات للبحث (اختياري)</label><input id="le-kw" class="ltr" value="${esc(e.Keywords || '')}" placeholder="acl, sport, trauma"></div>
+      </div>
+      <label>نص التقرير المرجعي</label>
+      <div id="le-ed" class="editor lib-editor" contenteditable="true" dir="ltr" spellcheck="true"></div>
+      <div class="actions"><button class="btn" id="le-save">${ICO.check} حفظ في المكتبة</button><a class="btn ghost" href="#library">الغاء</a></div></div>`;
+    $('#le-ed').innerHTML = sanitize(e.Html || '');
+    $('#le-ed').addEventListener('paste', ev => { const h = ev.clipboardData && ev.clipboardData.getData('text/html'); if (h) { ev.preventDefault(); document.execCommand('insertHTML', false, cleanPastedHtml(h)); } });
+    $('#le-save').onclick = async () => {
+      const html = sanitize($('#le-ed').innerHTML);
+      if (!hasText(html)) return toast('اكتب نص التقرير', 'err');
+      const title = $('#le-title').value.trim() || RW_Library.titleOf(html);
+      const rec = { ...e, Modality: $('#le-mod').value, Region: $('#le-reg').value || RW_Library.detectRegion(html), Contrast: $('#le-con').value, Title: title, Keywords: $('#le-kw').value.trim(),
+        Html: html, Hash: RW_Library.textHash(html), UpdatedAt: new Date().toISOString(), UpdatedBy: S.user.UserName };
+      if (old && old.Source === 'report') { rec.RegionManual = rec.Region !== old.Region || old.RegionManual; rec.TitleManual = rec.Title !== old.Title || old.TitleManual; }
+      await DB.put('referenceReports', rec);
+      Acct.log({ user: S.user.UserName, action: 'Library updated', description: `${old ? 'تعديل' : 'اضافة'} «${title}»` }).catch(() => {});
+      if (routes.library._f) Object.assign(routes.library._f, { mod: rec.Modality, reg: '', src: '', q: '', fav: false });
+      toast('تم الحفظ في المكتبة'); go('library');
+    };
+  }
 
   /* ================= My signature (every role) ================= */
   routes.signature = async function () {
@@ -6575,6 +7022,7 @@ window.RW_LEXICON = (function () {
         <div class="card"><h2>PDF والارسال للمريض</h2><div class="grid">
           <div class="field wide"><label>نص رسالة الارسال ({name} {exam} {date} {doctor} {signer} {hospital} {number})</label><textarea name="waMessage" rows="5">${esc(st.waMessage)}</textarea></div>
           <label class="chk"><input type="checkbox" name="autoPdfOnPrint" ${st.autoPdfOnPrint ? 'checked' : ''}> حفظ نسخة PDF تلقائياً في مجلد الحاسوب عند طباعة كل تقرير</label>
+          <label class="chk"><input type="checkbox" name="autoLibrary" ${st.autoLibrary !== false ? 'checked' : ''}> حفظ كل تقرير تلقائياً في المكتبة المرجعية (بدون اسم او هاتف المريض)</label>
           <a class="btn small ghost" href="#signature">اختيار مجلد الحفظ وتوقيعي</a>
         </div></div>
         <div class="card"><h2>الأرشيف والنسخ الاحتياطي</h2><div class="grid">
@@ -6589,7 +7037,7 @@ window.RW_LEXICON = (function () {
         e.preventDefault(); const f = e.target;
         for (const k of ['hospitalName', 'hospitalUnit', 'editorFont', 'editorLang', 'editorLayout', 'csvDelimiter', 'waMessage']) await saveSetting(k, f[k].value);
         for (const k of ['editorFontSize', 'autosaveSec', 'minReportWords', 'keepBackups']) await saveSetting(k, Number(f[k].value) || 0);
-        for (const k of ['spellcheck', 'browserSpellcheck', 'qualityBeforePrint', 'pageNumbers', 'trackPayments', 'allowReportsInClosedPeriod', 'autoDownloadBackupOnClose', 'autoPdfOnPrint']) await saveSetting(k, f[k].checked);
+        for (const k of ['spellcheck', 'browserSpellcheck', 'qualityBeforePrint', 'pageNumbers', 'trackPayments', 'allowReportsInClosedPeriod', 'autoDownloadBackupOnClose', 'autoPdfOnPrint', 'autoLibrary']) await saveSetting(k, f[k].checked);
         toast('تم حفظ الاعدادات بنجاح');
       };
       $('#sf').onsubmit = async e => {
@@ -7139,6 +7587,11 @@ service cloud.firestore {
   async function boot() {
     try { await DB.init(); } catch (e) { view().innerHTML = `<div class="card">تعذر فتح قاعدة البيانات: ${esc(e.message)}</div>`; return; }
     await loadSettings();
+    if (!S.settings.modalitiesV2) {
+      const tt = [...(S.settings.testTypes || [])];
+      for (const m of ['US', 'X-RAY']) if (!tt.some(x => RW_Library.normalizeModality(x) === m)) tt.push(m);
+      await saveSetting('testTypes', tt); await saveSetting('modalitiesV2', true);
+    }
     try {
       const mig = await runMigrations();
       if (mig) setTimeout(() => toast(`تمت ترقية قاعدة البيانات بنجاح (${mig.patientsAfter} مريض) مع نسخة استرداد احتياطية`), 600);
@@ -7152,6 +7605,7 @@ service cloud.firestore {
     } catch (e) { /* ignore */ }
     await render();
     initSpell();
+    initLibrary();
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(console.warn);
   }
   boot();

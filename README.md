@@ -44,10 +44,19 @@ There are 7 built-in templates (4 report, 3 invoice), which can be edited and re
 - **Signatures:** each user can draw or upload a signature and set the name and title shown in the signature ("توقيعي"). A live signature (mouse/pen/finger) can be drawn on any report; it is stored on that report with the signer's name and time.
 - **Sending to the patient:** the system share sheet attaches the PDF directly (WhatsApp/Telegram/e-mail, where the browser supports file sharing). Otherwise WhatsApp opens on the patient's number (Iraqi numbers → 964…) with an editable message containing the patient, the exam, the referring doctor and the signing doctor, and the PDF is downloaded so you can attach it.
 
-## Database (IndexedDB `report-writer`, version 4)
+## Reference library (MRI · CT · US · X-RAY)
+
+- **Exam types:** MRI, CT, US and X-RAY. US and X-RAY are added once to existing installations; set their prices in Settings.
+- **Built-in references:** 52 editable reports (MRI 20, CT 11, US 11, X-RAY 10), covering normal studies and common findings, written as TECHNIQUE / FINDINGS / IMPRESSION. They are starting points to adapt, not diagnoses.
+- **Every saved report is added automatically:** one entry per report, updated when the report changes, **without patient name or phone**. Each entry keeps the modality, contrast, auto-detected body region and age group. All earlier reports are added once on first start. This can be switched off in Settings.
+- **In the report editor:** the **📚 المرجع** tab opens on the patient's modality and region. It offers search, favourites, frequently used sentences (insert at the cursor), and whole reports (replace or append). Usage counts push the most useful references up.
+- **Library page (المكتبة المرجعية):** filter by modality, region and source, and view, copy or favourite entries. Managers can also add, edit, delete, import/export, and re-scan saved reports. Members can read only.
+- **Sync:** stored in the synced `referenceReports` store, so with Firebase connected every device shares one growing library.
+
+## Database (IndexedDB `report-writer`, version 5)
 
 The upgrade from v1 only **adds** stores, so existing records are never cleared:
-`monthlyArchives, accountingPeriods, sequenceCounters, activityLog, dictionaryWords, dictionaryCorrections, medicalTerms, userDictionary, learningStatistics, reportQualityHistory, backups` (v2) and `outbox, syncState, syncConflicts` (v3, for sync), `attachments, localFiles` (v4). `backups`, `learningStatistics` and the sync stores stay on the device.
+`monthlyArchives, accountingPeriods, sequenceCounters, activityLog, dictionaryWords, dictionaryCorrections, medicalTerms, userDictionary, learningStatistics, reportQualityHistory, backups` (v2) and `outbox, syncState, syncConflicts` (v3, for sync), `attachments, localFiles` (v4), `referenceReports` (v5). `backups`, `learningStatistics` and the sync stores stay on the device.
 
 On first start with old data, the migration:
 1. takes a pinned recovery backup (shown under ادوات النظام ← النسخ الاحتياطي)
@@ -83,6 +92,9 @@ node tests/sync.test.js
 ```
 ```bash
 node tests/templates.test.js
+```
+```bash
+node tests/library.test.js
 ```
 ```bash
 node tests/accounting.test.js

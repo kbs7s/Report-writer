@@ -116,6 +116,14 @@ window.RW_LEXICON = (function () {
       prominent proximal radiolucent radiopaque reactive regular residual retracted scattered segmental septated sessile severe
       severely smooth solitary subacute subcapsular subtle superior superiorly symmetric symmetrical tiny transmural undisplaced
       unilateral unremarkable wedge wedged well`,
+    // vocabulary of the reference library (MRI / CT / US / X-RAY)
+    library: `
+      angulation anteverted appendicolith avascular axillae bronchograms cardiothoracic cavitation cerebellopontine colles
+      compressible contralateral corticomedullary echotexture fibroglandular gestational hydration hypodensities interstitial
+      intracerebral intraparenchymal intraventricular junctional kerley kyphosis microcalcifications multisequence neurosurgical
+      ostiomeatal patellofemoral pelviureteric periappendiceal pericholecystic perinephric phasic pneumatized radicles radicular
+      subchorionic sulci tibiofemoral transabdominal transvaginal vacuo valsalva vascularity retroverted hilum hila crl tirads
+      echogenic echogenicity fibroadenomas follicles hepatomegaly hydroureteronephrosis kub retroperitoneum sonographic`,
     terms: `
       ampullary anticoagulation apposition biopsy calcaneofibular cholecystectomy craniotomy decompression differential discectomy
       encephalomalacia endplate endplates excision fna fixation follow fusion hysterectomy intramuscular laminectomy mastectomy

@@ -82,7 +82,7 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
     pts: await DB.all('patients'), users: (await DB.all('users')).length, tpl: (await DB.get('settings', 'templates')).value,
     mig: (await DB.get('settings', 'migrationLog')).value, backups: (await DB.all('backups')).length,
   }));
-  check('IndexedDB upgraded (v1 → v4, additive)', st.ver === 4, st.ver);
+  check('IndexedDB upgraded (v1 → v5, additive)', st.ver === 5, st.ver);
   check('all 3 legacy patients present', st.pts.length === 3);
   check('legacy PIDs unchanged + monthly number from PID', st.pts.map(x => `${x.PID}:${x.MonthlyNumber}:${x.PeriodKey}`).sort().join() === '2511005:5:2025-11,2511006:6:2025-11,2511007:7:2025-11', st.pts.map(x => [x.PID, x.MonthlyNumber, x.PeriodKey]));
   check('users and password still work (logged in)', st.users === 2);
@@ -172,6 +172,7 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
     await p.fill('input[name=DT]', dt); await p.dispatchEvent('input[name=DT]', 'change'); await p.waitForTimeout(150);
     await p.fill('input[name=PName]', name); await p.fill('input[name=PHONE]', '0770' + String(Math.floor(Math.random() * 1e7)).padStart(7, '0'));
     await p.click(`.seg-group[data-seg="TestType"] .seg-btn[data-val="${type}"]`); await p.click(`.seg-group[data-seg="Contrast"] .seg-btn[data-val="${contrast}"]`);
+    if (!(await p.inputValue('input[name=PRICE]'))) await p.fill('input[name=PRICE]', '25');
     await p.click('button[data-do="save"]'); await p.waitForTimeout(500);
     return p.textContent('#toast');
   };
@@ -280,7 +281,7 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   check('A4 report PDF generated', fs.statSync(path.join(OUT, 'H-report.pdf')).size > 20000);
 
   console.log('Highlight colour + larger workspace');
-  await p.goto(URL + '#write/2511007'); await p.waitForSelector('#ed');
+  await p.goto(URL + '#write/2511007'); await p.waitForFunction(() => document.querySelector('#ed') && document.querySelector('#ed').textContent.includes('Normal study'));
   const selFirst = () => p.evaluate(() => { const ed = document.querySelector('#ed'); const w = [...ed.querySelectorAll('div')].find(d => d.textContent.includes('Normal study')); const r = document.createRange(); r.selectNodeContents(w); const s = getSelection(); s.removeAllRanges(); s.addRange(r); ed.dispatchEvent(new Event('mouseup')); });
   await selFirst();
   await p.evaluate(() => { const i = document.querySelector('#hlcolor'); i.value = '#ff8a80'; i.dispatchEvent(new Event('input')); i.dispatchEvent(new Event('change')); });
@@ -316,6 +317,7 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   const up = await p.evaluate(() => ({ pts: window.__cloud.data.patients ? window.__cloud.data.patients.size : 0, local: 0 }));
   const localPts = await p.evaluate(async () => (await DB.all('patients')).length);
   check(`first connection uploads all local patients (${up.pts}/${localPts})`, up.pts === localPts && localPts > 0);
+  check('reference library uploaded to Firebase', await p.evaluate(() => (window.__cloud.data.referenceReports || new Map()).size > 40));
   check('password is not stored on the device', !(await p.evaluate(() => JSON.stringify(localStorage))).includes('sync-pass'));
   // --- outage ---
   await ctx.setOffline(true); await p.evaluate(() => { window.__cloud.down = true; });
@@ -345,6 +347,49 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   await p.screenshot({ path: path.join(OUT, 'F-firebase-page.png'), fullPage: true });
   await p.click('#fb-off'); await p.click('[data-m="ok"]'); await p.waitForTimeout(300);
   check('sync can be switched off (device keeps working locally)', (await p.textContent('#backend-badge')).includes('محلي'));
+
+  console.log('Reference library (MRI · CT · US · X-RAY)');
+  await p.waitForFunction(async () => (await DB.all('referenceReports')).length > 40, null, { timeout: 15000 });
+  const lib0 = await p.evaluate(async () => { const all = await DB.all('referenceReports'); const by = m => all.filter(e => e.Modality === m).length;
+    return { total: all.length, mri: by('MRI'), ct: by('CT'), us: by('US'), xr: by('X-RAY'), fromReports: all.filter(e => e.Source === 'report').map(e => e.id).sort(), tt: (await DB.get('settings', 'testTypes')).value }; });
+  check(`library seeded: MRI ${lib0.mri}, CT ${lib0.ct}, US ${lib0.us}, X-RAY ${lib0.xr}`, lib0.mri >= 12 && lib0.ct >= 8 && lib0.us >= 8 && lib0.xr >= 8);
+  check('earlier saved reports were added to the library', lib0.fromReports.includes('rep-2511005') && lib0.fromReports.includes('rep-2511007'), lib0.fromReports);
+  const libEntry = await p.evaluate(async () => DB.get('referenceReports', 'rep-2511005'));
+  check('library entries are anonymous (no patient name / phone)', !JSON.stringify(libEntry).includes('مريض قديم') && !JSON.stringify(libEntry).includes('0770'));
+  check('US and X-RAY added to the exam types of the existing installation', lib0.tt.includes('US') && lib0.tt.includes('X-RAY'), lib0.tt);
+  await p.goto(URL + '#write/2511006'); await p.waitForSelector('#ed');   // pending CT report
+  await p.click('#side-tabs button[data-t="lib"]'); await p.waitForSelector('#lb-res .lb-item');
+  check('library tab opens on the patient\'s exam type (CT)', (await p.inputValue('#lb-mod')) === 'CT');
+  const nChips = await p.$$eval('.lb-chip', e => e.length);
+  check(`frequent sentences offered (${nChips})`, nChips > 5);
+  await p.selectOption('#lb-reg', 'brain'); await p.waitForTimeout(200);
+  await p.fill('#lb-q', 'normal'); await p.waitForTimeout(400);
+  const firstTitle = await p.textContent('#lb-res .lb-item .lb-head');
+  check('search CT + brain + "normal"', /CT BRAIN/i.test(firstTitle), firstTitle);
+  await p.click('#lb-res .lb-item button[data-a="replace"]'); await p.waitForTimeout(300);
+  check('reference inserted into the report', (await p.textContent('#ed')).includes('No acute intracranial abnormality'));
+  await p.fill('#lb-q', ''); await p.waitForTimeout(400);
+  await p.click('#ed'); await p.keyboard.press('Control+End'); await p.keyboard.press('Enter');
+  await p.click('.lb-chip');
+  check('frequent sentence inserted at the cursor', (await p.textContent('#ed')).length > 200);
+  await p.keyboard.press('Control+s'); await p.waitForTimeout(900);
+  const newEntry = await p.evaluate(async () => DB.get('referenceReports', 'rep-2511006'));
+  check('saved report automatically added to the library (CT · brain)', newEntry && newEntry.Modality === 'CT' && newEntry.Region === 'brain' && newEntry.Source === 'report', newEntry && [newEntry.Modality, newEntry.Region]);
+  await p.screenshot({ path: path.join(OUT, 'L-editor-library.png') });
+  await p.goto(URL + '#library'); await p.waitForSelector('#lb-list .lb-card');
+  await p.selectOption('#f-mod', 'US'); await p.waitForTimeout(200);
+  check('library page filters by modality (US)', (await p.$$eval('#lb-list .lb-card .badge', b => b.filter(x => x.textContent === 'US').length)) >= 8);
+  await p.click('a[href="#library/new"]'); await p.waitForSelector('#le-ed');
+  await p.selectOption('#le-mod', 'X-RAY'); await p.selectOption('#le-reg', 'msk');
+  await p.fill('#le-title', 'ANKLE X-RAY — lateral malleolus fracture');
+  await p.click('#le-ed'); await p.keyboard.type('Oblique fracture of the lateral malleolus without significant displacement. Ankle mortise is preserved.');
+  await p.click('#le-save'); await p.waitForSelector('#lb-list');
+  await p.fill('#f-q', 'malleolus'); await p.waitForTimeout(400);
+  check('admin adds a new reference; searchable', (await p.textContent('#lb-list')).includes('ANKLE X-RAY'));
+  await p.screenshot({ path: path.join(OUT, 'L-library-page.png') });
+  await register('مريض سونار', '2027-01-07', 'US', 'Native');
+  const usP = await p.evaluate(async () => (await DB.all('patients')).find(x => x.PName === 'مريض سونار'));
+  check('registering a US exam works', usP && usP.TestType === 'US');
 
   console.log('Templates, photos, signature, PDF, sending');
   await p.goto(URL + '#templates'); await p.waitForSelector('.tpl-item');
@@ -462,9 +507,11 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   const nav = await p.textContent('#nav');
   check('member menu = home, new patient, today, search, password only',
     ['مريض جديد', 'مرضى اليوم', 'البحث'].every(x => nav.includes(x)) && !['كل المرضى', 'الأرشيف', 'ادوات النظام', 'المحاسبة'].some(x => nav.includes(x)), nav);
-  check('member start page offers register / write today / search old reports', (await p.$$('.member-tiles .tile')).length === 3);
+  check('member start page offers register / write today / search old reports / library', (await p.$$('.member-tiles .tile')).length === 4);
   await p.goto(URL + '#signature'); await p.waitForSelector('#sg-save');
   check('member can manage own signature', await p.isVisible('#sg-draw'));
+  await p.goto(URL + '#library'); await p.waitForSelector('#lb-list .lb-card');
+  check('member can browse the library (read-only)', !(await p.$('a[href="#library/new"]')) && !(await p.$('#lb-list button[data-a="del"]')));
   for (const r of ['all', 'closing', 'archive/2026-12', 'accounting', 'admin', 'edit/2511005', 'templates']) {
     await p.goto(URL + '#' + r); await p.waitForTimeout(400);
     check(`member blocked from #${r}`, /#home$/.test(p.url()) && !!(await p.$('.member-tiles')), p.url());

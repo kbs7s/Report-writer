@@ -1390,6 +1390,25 @@ body.writing-focus .editor { min-height: calc(100vh - 230px); }
 .doc .rtxt .pb { break-after: page; page-break-after: always; height: 0; border: 0; }
 .sheet .doc .rtxt .pb { border-top: 1px dashed #bbb; margin: 8px 0; }
 .editor-shell > .toolbar { border-radius: var(--radius) var(--radius) 0 0; }
+
+/* ==================== Larger writing workspace ==================== */
+.ws3 .editor { min-height: calc(100vh - 270px); font-size: inherit; }
+body.writing-focus .ws3 .editor { min-height: calc(100vh - 190px); }
+.ws3 .ws-info { padding: 10px; }
+.ws-toggle.off { opacity: .55; text-decoration: line-through; }
+@media (min-width: 1101px) {
+  .ws3 { grid-template-columns: 200px minmax(0, 1fr) 6px var(--side-w, 400px); }
+  .ws3.no-info { grid-template-columns: minmax(0, 1fr) 6px var(--side-w, 400px); }
+  .ws3.no-side { grid-template-columns: 200px minmax(0, 1fr); }
+  .ws3.no-info.no-side { grid-template-columns: minmax(0, 1fr); }
+  .ws3.no-info > .ws-info, .ws3.no-side > .ws-side, .ws3.no-side > .ws-resizer { display: none; }
+  .ws3.no-info.no-side .editor { padding: 26px 48px; }
+}
+@media (max-width: 1100px) { .ws-toggle, #tg-wide { display: none; } .ws3 .editor { min-height: calc(100vh - 330px); } }
+.toolbar .tb-label { font-size: 15px; padding: 0 2px 0 4px; }
+.hl-pick { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-2); cursor: pointer; border: 1px dashed var(--border-strong); border-radius: 6px; padding: 1px 6px 1px 2px; height: 30px; }
+.hl-pick input[type=color] { width: 24px; height: 24px; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.toolbar .swatch.hl-last { border-style: dashed !important; }
   </style>
 </head>
 <body>
@@ -1468,29 +1487,35 @@ const Store = {
   sdel(k) { try { sessionStorage.removeItem(k); } catch (e) { /* ignore */ } },
 };
 
-/* Storage layer — compatible with the original ReportWriter IndexedDB ('report-writer') & Firestore schema.
+/* Storage layer — IndexedDB database 'report-writer' is always the working database.
  * v1 stores: patients, users, audit, settings  (unchanged, never cleared by upgrades)
- * v2 adds:   monthlyArchives, accountingPeriods, sequenceCounters, activityLog, backups (local only),
+ * v2 adds:   monthlyArchives, accountingPeriods, sequenceCounters, activityLog, backups,
  *            dictionaryWords, dictionaryCorrections, medicalTerms, userDictionary, learningStatistics,
  *            reportQualityHistory
- * Every synced write is stamped with _rev/_updatedAt/_device so newer data is never overwritten by older data.
+ * v3 adds:   outbox, syncState, syncConflicts  (local-first Firebase sync, see sync.js)
+ * Every write is stamped with _rev/_updatedAt/_device; with Firebase enabled the change and its outbox
+ * entry are written in the same IndexedDB transaction, so nothing done offline can be lost.
  */
 (function () {
   'use strict';
-  const DB_VERSION = 2;
+  const DB_VERSION = 3;
   const STORES = {
     patients: 'PID', users: 'UserName', audit: 'id', settings: 'key',
     monthlyArchives: 'ArchiveID', accountingPeriods: 'PeriodKey', sequenceCounters: 'PeriodKey', activityLog: 'id',
     dictionaryWords: 'WordID', dictionaryCorrections: 'CorrectionID', medicalTerms: 'TermID', userDictionary: 'id',
     learningStatistics: 'key', reportQualityHistory: 'id', backups: 'id',
+    outbox: 'id', syncState: 'key', syncConflicts: 'id',
   };
-  const LOCAL_ONLY = new Set(['backups']);                       // never sent to Firebase (contain full copies)
+  // never sent to Firebase: backups (full copies), sync bookkeeping, per-device learning statistics
+  const LOCAL_ONLY = new Set(['backups', 'outbox', 'syncState', 'syncConflicts', 'learningStatistics']);
   const CONFLICT_CHECKED = new Set(['patients', 'accountingPeriods', 'monthlyArchives']);
   const DB_NAME = 'report-writer';
   const CFG_KEY = 'rw.backend';
   const DEVICE = Store.get('rw.device') || (() => { const d = 'd' + Math.random().toString(36).slice(2, 10); Store.set('rw.device', d); return d; })();
+  const nowIso = () => new Date().toISOString();
 
   const conflictError = (store, id) => Object.assign(new Error(`تم تعديل هذا السجل (${id}) من جهاز او نافذة اخرى بعد فتحه. اعد فتح الصفحة لرؤية النسخة الاحدث.`), { code: 'conflict', store, id });
+  const outboxEntry = (store, key, op, at) => ({ id: `${store}|${key}`, store, key, op, at: at || nowIso() });
 
   const LocalAdapter = {
     name: 'local',
@@ -1516,41 +1541,60 @@ const Store = {
         req.onerror = () => reject(req.error);
       });
     },
-    _tx(store, mode, fn) {
+    /** run fn(tx) in a transaction over one or more stores; resolves with whatever fn stored in box.v */
+    _run(stores, mode, fn) {
       return new Promise((resolve, reject) => {
-        const tx = this._db.transaction(store, mode);
-        const os = tx.objectStore(store);
-        let result;
-        const r = fn(os, tx);
-        if (r) r.onsuccess = () => { result = r.result; };
-        tx.oncomplete = () => resolve(result);
+        const tx = this._db.transaction(stores, mode);
+        const box = { v: undefined };
+        fn(tx, box);
+        tx.oncomplete = () => resolve(box.v);
         tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error || tx._err);
+        tx.onabort = () => reject(tx._err || tx.error);
       });
     },
-    all(store) { return this._tx(store, 'readonly', os => os.getAll()); },
-    get(store, id) { return this._tx(store, 'readonly', os => os.get(id)); },
-    put(store, obj, baseRev) {
-      if (!CONFLICT_CHECKED.has(store) || baseRev == null) return this._tx(store, 'readwrite', os => os.put(obj));
-      return this._tx(store, 'readwrite', (os, tx) => {
+    all(store) { return this._run(store, 'readonly', (tx, box) => { const r = tx.objectStore(store).getAll(); r.onsuccess = () => { box.v = r.result; }; }); },
+    get(store, id) { return this._run(store, 'readonly', (tx, box) => { const r = tx.objectStore(store).get(id); r.onsuccess = () => { box.v = r.result; }; }); },
+    putRaw(store, obj) { return this._run(store, 'readwrite', tx => { tx.objectStore(store).put(obj); }); },
+    delRaw(store, id) { return this._run(store, 'readwrite', tx => { tx.objectStore(store).delete(id); }); },
+    /** put with optional optimistic revision check and optional outbox entry — atomically */
+    put(store, obj, baseRev, queue) {
+      return this._run(queue ? [store, 'outbox'] : store, 'readwrite', tx => {
+        const os = tx.objectStore(store);
+        const write = () => { os.put(obj); if (queue) tx.objectStore('outbox').put(outboxEntry(store, obj[STORES[store]], 'put', obj._updatedAt)); };
+        if (!CONFLICT_CHECKED.has(store) || baseRev == null) return write();
         const g = os.get(obj[STORES[store]]);
         g.onsuccess = () => {
           if (g.result && (g.result._rev || 0) > baseRev) { tx._err = conflictError(store, obj[STORES[store]]); tx.abort(); return; }
-          os.put(obj);
+          write();
         };
       });
     },
-    del(store, id) { return this._tx(store, 'readwrite', os => os.delete(id)); },
-    clear(store) { return this._tx(store, 'readwrite', os => os.clear()); },
-    bulkPut(store, arr) { return this._tx(store, 'readwrite', os => { arr.forEach(o => os.put(o)); }); },
+    del(store, id, queue) {
+      return this._run(queue ? [store, 'outbox'] : store, 'readwrite', tx => {
+        tx.objectStore(store).delete(id);
+        if (queue) tx.objectStore('outbox').put(outboxEntry(store, id, 'del'));
+      });
+    },
+    bulkPut(store, arr, queue) {
+      return this._run(queue ? [store, 'outbox'] : store, 'readwrite', tx => {
+        const os = tx.objectStore(store), ob = queue && tx.objectStore('outbox');
+        arr.forEach(o => { os.put(o); if (ob) ob.put(outboxEntry(store, o[STORES[store]], 'put', o._updatedAt)); });
+      });
+    },
+    clear(store, queue) {
+      if (!queue) return this._run(store, 'readwrite', tx => { tx.objectStore(store).clear(); });
+      return this._run([store, 'outbox'], 'readwrite', tx => {
+        const os = tx.objectStore(store), ob = tx.objectStore('outbox');
+        const k = os.getAllKeys();
+        k.onsuccess = () => { k.result.forEach(id => ob.put(outboxEntry(store, id, 'del'))); os.clear(); };
+      });
+    },
     /* Atomic: read counter -> next free number -> write patient + counter in ONE transaction.
        IndexedDB serialises overlapping readwrite transactions (also across tabs), so two
-       registrations can never receive the same number. */
-    allocatePatient(key, build) {
-      return new Promise((resolve, reject) => {
-        const tx = this._db.transaction(['sequenceCounters', 'patients'], 'readwrite');
+       registrations on this device can never receive the same number. */
+    allocatePatient(key, build, queue) {
+      return this._run(queue ? ['sequenceCounters', 'patients', 'outbox'] : ['sequenceCounters', 'patients'], 'readwrite', (tx, box) => {
         const sc = tx.objectStore('sequenceCounters'), ps = tx.objectStore('patients');
-        let result;
         const r = sc.get(key);
         r.onsuccess = () => {
           let n = ((r.result && r.result.Last) || 0) + 1;
@@ -1559,187 +1603,399 @@ const Store = {
             const g = ps.get(rec.PID);
             g.onsuccess = () => {
               if (g.result) { n++; attempt(); return; }
-              ps.add(rec);
-              sc.put({ PeriodKey: key, Last: n, UpdatedAt: new Date().toISOString(), _device: DEVICE });
-              result = rec;
+              const stamp = nowIso();
+              const counter = { PeriodKey: key, Last: n, UpdatedAt: stamp, _updatedAt: stamp, _device: DEVICE };
+              ps.add(rec); sc.put(counter);
+              if (queue) { const ob = tx.objectStore('outbox'); ob.put(outboxEntry('patients', rec.PID, 'put', rec._updatedAt)); ob.put(outboxEntry('sequenceCounters', key, 'put', stamp)); }
+              box.v = rec;
             };
           };
           attempt();
         };
-        tx.oncomplete = () => resolve(result);
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error);
       });
-    },
-  };
-
-  const FB_VER = '10.12.2';
-  function loadScript(src) {
-    return new Promise((resolve, reject) => {
-      const s = document.createElement('script');
-      s.src = src; s.onload = resolve; s.onerror = () => reject(new Error('تعذر تحميل ' + src));
-      document.head.appendChild(s);
-    });
-  }
-  const isOfflineErr = e => !navigator.onLine || /unavailable|offline|network/i.test((e && (e.code || e.message)) || '');
-  const FirebaseAdapter = {
-    name: 'firebase',
-    _fs: null,
-    async open(cfg) {
-      const base = `https://www.gstatic.com/firebasejs/${FB_VER}/`;
-      if (!window.firebase) await loadScript(base + 'firebase-app-compat.js');
-      if (!firebase.firestore) await loadScript(base + 'firebase-firestore-compat.js');
-      if (!firebase.auth) await loadScript(base + 'firebase-auth-compat.js');
-      const app = firebase.apps.length ? firebase.app() : firebase.initializeApp(cfg.config);
-      if (!firebase.auth().currentUser) await firebase.auth(app).signInAnonymously();
-      this._fs = firebase.firestore(app);
-      try { await this._fs.enablePersistence({ synchronizeTabs: true }); } catch (e) { /* ignore */ }
-      this._prefix = cfg.prefix || '';
-    },
-    _col(store) { return this._fs.collection(this._prefix + store); },
-    _id(store, v) { return String(v); },
-    _track(p) {
-      DB.sync.pending++; DB._emit();
-      return Promise.resolve(p).finally(() => {
-        this._fs.waitForPendingWrites().then(() => { DB.sync.pending = 0; DB.sync.lastSync = new Date().toISOString(); DB._emit(); }).catch(() => {});
-      });
-    },
-    async all(store) { const snap = await this._col(store).get(); return snap.docs.map(d => d.data()); },
-    async get(store, id) { const d = await this._col(store).doc(this._id(store, id)).get(); return d.exists ? d.data() : undefined; },
-    async put(store, obj, baseRev) {
-      const ref = this._col(store).doc(this._id(store, obj[STORES[store]]));
-      if (CONFLICT_CHECKED.has(store) && baseRev != null && navigator.onLine) {
-        try {
-          return await this._track(this._fs.runTransaction(async t => {
-            const d = await t.get(ref);
-            if (d.exists && (d.data()._rev || 0) > baseRev) throw conflictError(store, obj[STORES[store]]);
-            t.set(ref, obj);
-          }));
-        } catch (e) { if (e.code === 'conflict' || !isOfflineErr(e)) throw e; }
-      }
-      // offline: queued by Firestore's persistence layer and sent when the connection returns
-      return this._track(ref.set(obj));
-    },
-    del(store, id) { return this._track(this._col(store).doc(this._id(store, id)).delete()); },
-    async clear(store) {
-      const snap = await this._col(store).get();
-      for (let i = 0; i < snap.docs.length; i += 400) {
-        const b = this._fs.batch(); snap.docs.slice(i, i + 400).forEach(d => b.delete(d.ref)); await this._track(b.commit());
-      }
-    },
-    async bulkPut(store, arr) {
-      for (let i = 0; i < arr.length; i += 400) {
-        const b = this._fs.batch();
-        arr.slice(i, i + 400).forEach(o => b.set(this._col(store).doc(this._id(store, o[STORES[store]])), o));
-        await this._track(b.commit());
-      }
-    },
-    /* Firestore transaction: counter document + patient document are read and written atomically,
-       so two devices registering at the same moment get different numbers (the loser retries). */
-    async allocatePatient(key, build) {
-      const cRef = this._col('sequenceCounters').doc(key);
-      try {
-        if (!navigator.onLine) throw Object.assign(new Error('offline'), { code: 'unavailable' });
-        return await this._track(this._fs.runTransaction(async t => {
-          const c = await t.get(cRef);
-          let n = ((c.exists && c.data().Last) || 0) + 1;
-          for (let i = 0; i < 25; i++, n++) {
-            const rec = build(n);
-            const pRef = this._col('patients').doc(String(rec.PID));
-            const d = await t.get(pRef);
-            if (d.exists) continue;
-            t.set(pRef, rec);
-            t.set(cRef, { PeriodKey: key, Last: n, UpdatedAt: new Date().toISOString(), _device: DEVICE });
-            return rec;
-          }
-          throw new Error('تعذر حجز رقم شهري');
-        }));
-      } catch (e) {
-        if (!isOfflineErr(e)) throw e;
-        // Offline fallback: a unique provisional PID (cannot collide with another device) and a
-        // provisional monthly number from the local cache. Duplicate numbers are detected and fixed
-        // by the administrator before the month can be closed.
-        const c = await cRef.get().catch(() => null);
-        const n = ((c && c.exists && c.data().Last) || 0) + 1;
-        const rec = build(n);
-        const yymm = Number(key.slice(2, 4) + key.slice(5, 7));
-        rec.PID = yymm * 1000000 + 900000 + (Date.now() % 100000);
-        rec.SeqProvisional = true;
-        this._track(cRef.set({ PeriodKey: key, Last: n, UpdatedAt: new Date().toISOString(), _device: DEVICE }));
-        await this._track(this._col('patients').doc(String(rec.PID)).set(rec));
-        return rec;
-      }
     },
   };
 
   const DB = {
     STORES,
     LOCAL_ONLY,
+    CONFLICT_CHECKED,
     DB_VERSION,
     DEVICE,
     adapter: LocalAdapter,
     LocalAdapter,
-    FirebaseAdapter,
-    sync: { online: navigator.onLine, pending: 0, lastSync: null, conflicts: 0 },
+    Sync: null,
+    get sync() { return this.Sync ? this.Sync.state : { enabled: false, online: navigator.onLine, connected: false, pending: 0, lastSync: null, conflicts: 0, error: null }; },
+    get cloud() { return !!(this.Sync && this.Sync.enabled); },
     _emit() { try { window.dispatchEvent(new CustomEvent('rw-sync', { detail: this.sync })); } catch (e) { /* ignore */ } },
     getBackendConfig() {
       try { return JSON.parse(Store.get(CFG_KEY, '')) || { backend: 'local' }; } catch (e) { return { backend: 'local' }; }
     },
     setBackendConfig(cfg) { Store.set(CFG_KEY, JSON.stringify(cfg)); },
-    async init() {
-      const cfg = this.getBackendConfig();
-      await LocalAdapter.open();
-      if (cfg.backend === 'firebase' && cfg.config) {
-        try { await FirebaseAdapter.open(cfg); this.adapter = FirebaseAdapter; }
-        catch (e) { console.error(e); this.firebaseError = e.message || String(e); this.adapter = LocalAdapter; }
-      }
-      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-      window.addEventListener('online', () => { this.sync.online = true; this._emit(); });
-      window.addEventListener('offline', () => { this.sync.online = false; this._emit(); });
+    _makeSync() {
+      const local = { all: s => LocalAdapter.all(s), get: (s, k) => LocalAdapter.get(s, k), putRaw: (s, o) => LocalAdapter.putRaw(s, o), delRaw: (s, k) => LocalAdapter.delRaw(s, k) };
+      const sync = RW_Sync.createSync({ local, keys: STORES, localOnly: LOCAL_ONLY });
+      sync.onChange = () => this._emit();
+      sync.onRemoteChange = n => { try { window.dispatchEvent(new CustomEvent('rw-remote-change', { detail: n })); } catch (e) { /* ignore */ } };
+      sync.onConflict = (store, mine, theirs) => { try { window.dispatchEvent(new CustomEvent('rw-sync-conflict', { detail: { store, mine, theirs } })); } catch (e) { /* ignore */ } };
+      return sync;
     },
-    _for(s) { return LOCAL_ONLY.has(s) ? LocalAdapter : this.adapter; },
-    all(s) { return this._for(s).all(s); },
-    get(s, id) { return this._for(s).get(s, id); },
+    _makeRemote() {
+      return window.RW_REMOTE_FACTORY ? window.RW_REMOTE_FACTORY({ keys: STORES, conflictChecked: CONFLICT_CHECKED })   // test hook
+        : RW_Sync.createFirestoreRemote({ keys: STORES, conflictChecked: CONFLICT_CHECKED });
+    },
+    async init() {
+      await LocalAdapter.open();
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+      window.addEventListener('online', () => { this._emit(); if (this.Sync) this.Sync.kick(); });
+      window.addEventListener('offline', () => this._emit());
+      document.addEventListener('visibilitychange', () => { if (!document.hidden && this.Sync) this.Sync.kick(); });
+      const cfg = this.getBackendConfig();
+      // start sync in the background: the app never waits for the network
+      if (cfg.backend === 'firebase' && cfg.config) { this.Sync = this._makeSync(); this.Sync.start(cfg, this._makeRemote()).catch(() => {}); }
+    },
+    /** connect this device to Firebase (needs internet once); data keeps working offline afterwards */
+    async enableFirebase(cfg, cred) {
+      this.setBackendConfig({ ...cfg, backend: 'firebase' });
+      if (this.Sync) this.Sync.stop();
+      this.Sync = this._makeSync();
+      this.Sync.cfg = cfg; this.Sync.remote = this._makeRemote(); this.Sync.enabled = true;
+      await this.Sync.refreshPending();
+      const st = await this.Sync.connect(cred);
+      if (st.connected) await this.Sync.start(cfg, this.Sync.remote);
+      return st;
+    },
+    async disableFirebase() {
+      const cfg = this.getBackendConfig();
+      if (this.Sync) { try { if (this.Sync.remote && this.Sync.remote.signOut) await this.Sync.remote.signOut(); } catch (e) { /* ignore */ } this.Sync.stop(); }
+      this.Sync = null;
+      this.setBackendConfig({ ...cfg, backend: 'local' });
+      this._emit();
+    },
+    syncNow() { return this.Sync ? this.Sync.syncNow() : Promise.resolve(this.sync); },
+    _q(s) { return !!(this.Sync && this.Sync.enabled && !LOCAL_ONLY.has(s)); },
+    all(s) { return LocalAdapter.all(s); },
+    get(s, id) { return LocalAdapter.get(s, id); },
     /** put stamps a new revision; for patients/periods/archives it fails with code 'conflict'
         if someone saved a newer revision since this record was loaded. */
-    put(s, o) {
-      if (LOCAL_ONLY.has(s)) return LocalAdapter.put(s, o);
+    async put(s, o) {
+      if (LOCAL_ONLY.has(s)) return LocalAdapter.putRaw(s, o);
       const baseRev = o._rev || 0;
-      const rec = { ...o, _rev: baseRev + 1, _updatedAt: new Date().toISOString(), _device: DEVICE };
-      return this._for(s).put(s, rec, baseRev).then(() => { o._rev = rec._rev; o._updatedAt = rec._updatedAt; })
-        .catch(e => { if (e && e.code === 'conflict') { this.sync.conflicts++; this._emit(); } throw e; });
+      const rec = { ...o, _rev: baseRev + 1, _updatedAt: nowIso(), _device: DEVICE };
+      try { await LocalAdapter.put(s, rec, baseRev, this._q(s)); }
+      catch (e) { throw e; }
+      o._rev = rec._rev; o._updatedAt = rec._updatedAt;
+      if (this._q(s)) { this.Sync.state.pending++; this._emit(); this.Sync.kick(); }
     },
-    del(s, id) { return this._for(s).del(s, id); },
-    clear(s) { return this._for(s).clear(s); },
-    bulkPut(s, a) { return this._for(s).bulkPut(s, a); },
-    allocatePatient(key, build) {
-      const stamp = new Date().toISOString();
-      return this.adapter.allocatePatient(key, n => ({ ...build(n), _rev: 1, _updatedAt: stamp, _device: DEVICE }));
+    async del(s, id) { await LocalAdapter.del(s, id, this._q(s)); if (this._q(s)) this.Sync.kick(); },
+    async clear(s) { await LocalAdapter.clear(s, this._q(s)); if (this._q(s)) this.Sync.kick(); },
+    async bulkPut(s, a) {
+      const stamp = nowIso();
+      const rows = LOCAL_ONLY.has(s) ? a : a.map(o => (o._updatedAt ? o : { ...o, _updatedAt: stamp }));
+      await LocalAdapter.bulkPut(s, rows, this._q(s));
+      if (this._q(s)) this.Sync.kick();
     },
-    /** Copy all synced stores; a record is only written when the source is newer (by _updatedAt) */
-    async copy(from, to, onProgress) {
-      const counts = {}; let skipped = 0;
-      for (const s of Object.keys(STORES)) {
-        if (LOCAL_ONLY.has(s)) continue;
-        const rows = await from.all(s);
-        const target = new Map((await to.all(s)).map(r => [String(r[STORES[s]]), r]));
-        const newer = rows.filter(r => {
-          const t = target.get(String(r[STORES[s]]));
-          if (!t) return true;
-          if ((t._updatedAt || '') > (r._updatedAt || '')) { skipped++; return false; }
-          return JSON.stringify(t) !== JSON.stringify(r);
-        });
-        if (newer.length) await to.bulkPut(s, newer);
-        counts[s] = newer.length;
-        if (onProgress) onProgress(s, newer.length);
+    async allocatePatient(key, build) {
+      const stamp = nowIso();
+      const stamped = n => ({ ...build(n), _rev: 1, _updatedAt: stamp, _device: DEVICE });
+      if (this.Sync && this.Sync.enabled) {
+        const rec = await this.Sync.allocate(key, stamped, (k, b) => LocalAdapter.allocatePatient(k, b, true));
+        this.Sync.kick();
+        return rec;
       }
-      counts.skippedNewerOnTarget = skipped;
-      return counts;
+      return LocalAdapter.allocatePatient(key, stamped, false);
     },
   };
   window.DB = DB;
 })();
 
+
+/* ==================== Local-first sync with Firebase / Firestore ====================
+ * The device database (IndexedDB) is ALWAYS the working database, online or offline.
+ * Every change is written locally together with an entry in the local 'outbox' (same transaction).
+ * When there is internet the sync engine:
+ *   1. reconcile (first connection only): two-way merge, newer record wins (by _updatedAt)
+ *   2. push    : sends outbox entries; a remote record that is newer is never overwritten —
+ *                the remote version is taken and the local one is kept in 'syncConflicts'
+ *   3. pull    : fetches records changed by other devices since the last server timestamp (_srv)
+ *                and deletions (tombstones in the '_deleted' collection)
+ * Monthly numbers are allocated in a Firestore transaction when online; offline they are
+ * provisional (flagged) and protected against double registration with a RegID marker.
+ */
+(function () {
+  'use strict';
+  const nowIso = () => new Date().toISOString();
+  const newer = (a, b) => (a || '') > (b || '');
+  const isOnline = () => (typeof navigator === 'undefined' ? true : navigator.onLine !== false);
+  const offlineErr = e => !isOnline() || /unavailable|offline|network|timeout|deadline|failed to fetch/i.test(String((e && (e.code || e.message)) || ''));
+  const errText = e => (e && e.message) || String(e);
+
+  function createSync({ local, keys, localOnly }) {
+    const X = {
+      remote: null, cfg: null, enabled: false, connected: false, running: false,
+      onChange: () => {}, onRemoteChange: () => {}, onConflict: () => {},
+      state: { enabled: false, online: isOnline(), connected: false, pending: 0, lastSync: null, conflicts: 0, error: null, user: null, needsLogin: false, syncing: false },
+    };
+    let loop = null, kickT = null;
+    const emit = () => { X.state.online = isOnline(); X.state.connected = X.connected; X.state.enabled = X.enabled; X.onChange(X.state); };
+    const synced = () => Object.keys(keys).filter(s => !localOnly.has(s));
+    const castKey = (s, k) => (keys[s] === 'PID' ? Number(k) : k);
+    const getMeta = async () => (await local.get('syncState', 'meta')) || { key: 'meta', cursors: {}, tombCursor: 0, reconciled: false };
+    const pendingFor = async (s, k) => !!(await local.get('outbox', `${s}|${k}`));
+    X.refreshPending = async () => { X.state.pending = (await local.all('outbox')).length; return X.state.pending; };
+
+    X.start = async function (cfg, remote) {
+      X.cfg = cfg; X.remote = remote; X.enabled = true;
+      await X.refreshPending(); emit();
+      clearInterval(loop); loop = setInterval(() => X.kick(), 30000);
+      return X.connect();
+    };
+    X.stop = function () { X.enabled = false; X.connected = false; clearInterval(loop); emit(); };
+    X.connect = async function (cred) {
+      if (!X.enabled) return X.state;
+      if (!isOnline()) { X.connected = false; emit(); return X.state; }
+      try {
+        await X.remote.open(X.cfg, cred);
+        X.connected = true; X.state.user = X.remote.user(); X.state.needsLogin = false; X.state.error = null; emit();
+        await X.syncNow();
+      } catch (e) {
+        X.connected = false; X.state.error = errText(e); X.state.needsLogin = e && e.code === 'needs-login'; emit();
+      }
+      return X.state;
+    };
+    X.kick = function () {
+      if (!X.enabled) return;
+      if (!X.connected) { if (isOnline() && !X.state.needsLogin) X.connect(); return; }
+      clearTimeout(kickT); kickT = setTimeout(() => X.syncNow(), 400);
+    };
+
+    X.syncNow = async function () {
+      if (!X.connected) { await X.connect(); return X.state; }
+      if (X.running) return X.state;
+      X.running = true; X.state.syncing = true; emit();
+      try {
+        const m = await getMeta();
+        if (!m.reconciled) await reconcile(m);
+        await push();
+        await pull(m);
+        X.state.lastSync = nowIso(); X.state.error = null;
+      } catch (e) {
+        X.state.error = errText(e);
+        if (offlineErr(e)) X.connected = false;
+      } finally {
+        X.running = false; X.state.syncing = false; await X.refreshPending(); emit();
+      }
+      return X.state;
+    };
+
+    /* ---- 1. first connection: two-way merge ---- */
+    async function reconcile(m) {
+      let changed = 0;
+      for (const s of synced()) {
+        const remoteRows = await X.remote.all(s);
+        const lmap = new Map((await local.all(s)).map(r => [String(r[keys[s]]), r]));
+        const rmap = new Map();
+        let max = m.cursors[s] || 0;
+        for (const r of remoteRows) {
+          const k = String(r[keys[s]]); rmap.set(k, r); max = Math.max(max, r._srv || 0);
+          const l = lmap.get(k);
+          const takeRemote = !l
+            || (s === 'sequenceCounters' ? (r.Last || 0) > (l.Last || 0) : newer(r._updatedAt, l._updatedAt))
+            || (!r._updatedAt && !l._updatedAt && JSON.stringify(r) !== JSON.stringify(l)); // legacy cloud-primary data wins
+          if (takeRemote && !(l && JSON.stringify(l) === JSON.stringify(r))) { await local.putRaw(s, r); changed++; }
+        }
+        for (const [k, l] of lmap) {
+          const r = rmap.get(k);
+          const pushIt = !r || (s === 'sequenceCounters' ? (l.Last || 0) > (r.Last || 0) : newer(l._updatedAt, r._updatedAt));
+          if (pushIt) await local.putRaw('outbox', { id: `${s}|${l[keys[s]]}`, store: s, key: l[keys[s]], op: 'put', at: l._updatedAt || nowIso() });
+        }
+        m.cursors[s] = max;
+      }
+      for (const t of await X.remote.tombstones(0)) { m.tombCursor = Math.max(m.tombCursor || 0, t._srv || 0); changed += await applyTomb(t); }
+      m.reconciled = true; m.reconciledAt = nowIso();
+      await local.putRaw('syncState', m);
+      if (changed) X.onRemoteChange(changed);
+    }
+
+    /* ---- 2. push local changes ---- */
+    async function push() {
+      const items = (await local.all('outbox')).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+      // bulk stores without conflict checks are sent in batches
+      const bulk = new Map();
+      for (const it of items) {
+        if (it.op === 'del') { await X.remote.del(it.store, it.key, it.at); await done(it); continue; }
+        const rec = await local.get(it.store, castKey(it.store, it.key));
+        if (!rec) { await done(it); continue; }
+        if (X.remote.batchable(it.store)) { if (!bulk.has(it.store)) bulk.set(it.store, []); bulk.get(it.store).push([it, rec]); continue; }
+        if (it.store === 'patients' && rec.SeqProvisional && rec.RegID) {
+          const real = await X.remote.findByRegId(rec.RegID);
+          if (real && real.PID !== rec.PID) { // the online registration did commit after all: keep the real one
+            await local.delRaw('patients', rec.PID); await local.putRaw('patients', real); await done(it); X.onRemoteChange(1); continue;
+          }
+        }
+        const res = await X.remote.put(it.store, rec);
+        if (res && res.conflict) {
+          await local.putRaw('syncConflicts', { id: `${it.store}|${it.key}|${Date.now()}`, store: it.store, key: it.key, at: nowIso(), mine: rec, theirs: res.remote });
+          await local.putRaw(it.store, res.remote);
+          X.state.conflicts++; X.onConflict(it.store, rec, res.remote); X.onRemoteChange(1);
+        } else if (res && res.merged) await local.putRaw(it.store, res.merged);
+        await done(it);
+      }
+      for (const [s, list] of bulk) {
+        for (let i = 0; i < list.length; i += 400) {
+          const part = list.slice(i, i + 400);
+          await X.remote.putMany(s, part.map(x => x[1]));
+          for (const [it] of part) await done(it);
+        }
+      }
+    }
+    async function done(it) { const cur = await local.get('outbox', it.id); if (cur && cur.at === it.at && cur.op === it.op) await local.delRaw('outbox', it.id); }
+
+    /* ---- 3. pull remote changes ---- */
+    async function pull(m) {
+      let changed = 0;
+      for (const s of synced()) {
+        const since = m.cursors[s] || 0;
+        const rows = await X.remote.since(s, since);
+        let max = since;
+        for (const r of rows) {
+          max = Math.max(max, r._srv || 0);
+          const k = r[keys[s]];
+          if (await pendingFor(s, k)) continue; // local change waiting: it will be pushed (and conflict-checked)
+          const l = await local.get(s, castKey(s, k));
+          if (s === 'sequenceCounters') { if (!l || (r.Last || 0) > (l.Last || 0)) { await local.putRaw(s, r); changed++; } continue; }
+          if (!l || !newer(l._updatedAt, r._updatedAt)) {
+            if (!l || JSON.stringify(l) !== JSON.stringify(r)) { await local.putRaw(s, r); changed++; }
+          }
+        }
+        m.cursors[s] = max;
+      }
+      for (const t of await X.remote.tombstones(m.tombCursor || 0)) { m.tombCursor = Math.max(m.tombCursor || 0, t._srv || 0); changed += await applyTomb(t); }
+      await local.putRaw('syncState', m);
+      if (changed) X.onRemoteChange(changed);
+    }
+    async function applyTomb(t) {
+      if (!keys[t.store] || localOnly.has(t.store)) return 0;
+      if (await pendingFor(t.store, t.key)) return 0;
+      const k = castKey(t.store, t.key);
+      const l = await local.get(t.store, k);
+      if (l && !newer(l._updatedAt, t._updatedAt)) { await local.delRaw(t.store, k); return 1; }
+      return 0;
+    }
+
+    /** queue every local record for upload (admin "upload everything") */
+    X.queueAll = async function () {
+      let n = 0;
+      for (const s of synced()) for (const r of await local.all(s)) { await local.putRaw('outbox', { id: `${s}|${r[keys[s]]}`, store: s, key: r[keys[s]], op: 'put', at: r._updatedAt || nowIso() }); n++; }
+      await X.refreshPending(); emit(); return n;
+    };
+    /** forget sync position (next connection does a full two-way merge again) */
+    X.resetCursors = async function () { await local.putRaw('syncState', { key: 'meta', cursors: {}, tombCursor: 0, reconciled: false }); };
+
+    /** Allocate a monthly number: online -> Firestore transaction; offline -> provisional local number */
+    X.allocate = async function (key, build, localAlloc) {
+      const regId = 'R' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      const withReg = n => ({ ...build(n), RegID: regId });
+      if (X.connected && isOnline()) {
+        try {
+          const rec = await withTimeout(X.remote.allocate(key, withReg), 10000);
+          await local.putRaw('patients', rec);
+          const c = await local.get('sequenceCounters', key);
+          if (!c || (c.Last || 0) < rec.MonthlyNumber) await local.putRaw('sequenceCounters', { PeriodKey: key, Last: rec.MonthlyNumber, UpdatedAt: nowIso(), _updatedAt: nowIso() });
+          return rec;
+        } catch (e) { if (!offlineErr(e)) throw e; X.connected = false; emit(); }
+      }
+      const yymm = Number(key.slice(2, 4) + key.slice(5, 7));
+      // provisional PID: YYMM9 + 10 random digits (15 digits, unique across devices, never clashes with YYMMnnn)
+      const rnd = Math.floor(Math.random() * 1e10);
+      return localAlloc(key, n => ({ ...withReg(n), PID: yymm * 1e11 + 9e10 + rnd, SeqProvisional: true }));
+    };
+    function withTimeout(p, ms) { return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error('timeout'), { code: 'timeout' })), ms))]); }
+
+    return X;
+  }
+
+  /* ==================== Firestore remote (compat SDK, loaded only when online) ==================== */
+  function createFirestoreRemote({ keys, conflictChecked }) {
+    const FB_VER = '10.12.2';
+    const R = { fs: null, auth: null, prefix: '' };
+    const loadScript = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(Object.assign(new Error('تعذر تحميل مكتبة Firebase (لا يوجد اتصال)'), { code: 'unavailable' })); document.head.appendChild(s); });
+    const conv = d => { const x = d.data(); if (x && x._srv && x._srv.toMillis) x._srv = x._srv.toMillis(); return x; };
+    const col = s => R.fs.collection(R.prefix + s);
+    const ts = () => firebase.firestore.FieldValue.serverTimestamp();
+    const since = ms => firebase.firestore.Timestamp.fromMillis(ms || 0);
+
+    R.open = async function (cfg, cred) {
+      const base = `https://www.gstatic.com/firebasejs/${FB_VER}/`;
+      if (!window.firebase) await loadScript(base + 'firebase-app-compat.js');
+      if (!firebase.auth) await loadScript(base + 'firebase-auth-compat.js');
+      if (!firebase.firestore) await loadScript(base + 'firebase-firestore-compat.js');
+      const app = firebase.apps.length ? firebase.app() : firebase.initializeApp(cfg.config);
+      R.auth = firebase.auth(app);
+      await new Promise(res => { const un = R.auth.onAuthStateChanged(() => { un(); res(); }); });
+      if (cred && cred.email) await R.auth.signInWithEmailAndPassword(cred.email.trim(), cred.password);
+      if (!R.auth.currentUser) {
+        if (cfg.authMode === 'anonymous') await R.auth.signInAnonymously();
+        else throw Object.assign(new Error('يلزم تسجيل الدخول بحساب المزامنة (البريد وكلمة السر) من ادوات النظام ← Firebase'), { code: 'needs-login' });
+      }
+      if (!R.fs) { R.fs = firebase.firestore(app); try { R.fs.settings({ ignoreUndefinedProperties: true, merge: true }); } catch (e) { /* already set */ } }
+      R.prefix = cfg.prefix || '';
+    };
+    R.user = () => { const u = R.auth && R.auth.currentUser; return u ? (u.email || `anonymous (${u.uid.slice(0, 6)})`) : null; };
+    R.signOut = () => (R.auth ? R.auth.signOut() : Promise.resolve());
+    R.batchable = s => !conflictChecked.has(s) && s !== 'sequenceCounters';
+    R.all = async s => (await col(s).get()).docs.map(conv);
+    R.since = async (s, ms) => (await col(s).where('_srv', '>', since(ms)).get()).docs.map(conv);
+    R.tombstones = async ms => (await col('_deleted').where('_srv', '>', since(ms)).get()).docs.map(conv);
+    R.findByRegId = async id => { const q = await col('patients').where('RegID', '==', id).limit(1).get(); return q.empty ? null : conv(q.docs[0]); };
+    R.put = async function (s, rec) {
+      const ref = col(s).doc(String(rec[keys[s]]));
+      return R.fs.runTransaction(async t => {
+        const d = await t.get(ref);
+        const cur = d.exists ? conv(d) : null;
+        if (s === 'sequenceCounters') {
+          const last = Math.max((cur && cur.Last) || 0, rec.Last || 0);
+          t.set(ref, { ...rec, Last: last, _srv: ts() });
+          return last !== rec.Last ? { merged: { ...rec, Last: last } } : { ok: true };
+        }
+        if (cur && newer(cur._updatedAt, rec._updatedAt)) return { conflict: true, remote: cur };
+        t.set(ref, { ...rec, _srv: ts() });
+        return { ok: true };
+      });
+    };
+    R.putMany = async function (s, recs) {
+      const b = R.fs.batch();
+      recs.forEach(r => b.set(col(s).doc(String(r[keys[s]])), { ...r, _srv: ts() }));
+      await b.commit();
+    };
+    R.del = async function (s, key, at) {
+      const b = R.fs.batch();
+      b.delete(col(s).doc(String(key)));
+      b.set(col('_deleted').doc(`${s}__${key}`), { store: s, key: String(key), _updatedAt: at, _srv: ts() });
+      await b.commit();
+    };
+    R.allocate = async function (key, build) {
+      const cRef = col('sequenceCounters').doc(key);
+      return R.fs.runTransaction(async t => {
+        const c = await t.get(cRef);
+        let n = ((c.exists && c.data().Last) || 0) + 1;
+        for (let i = 0; i < 25; i++, n++) {
+          const rec = build(n);
+          const pRef = col('patients').doc(String(rec.PID));
+          const d = await t.get(pRef);
+          if (d.exists) continue;
+          t.set(pRef, { ...rec, _srv: ts() });
+          t.set(cRef, { PeriodKey: key, Last: n, UpdatedAt: nowIso(), _updatedAt: nowIso(), _srv: ts() });
+          return rec;
+        }
+        throw new Error('تعذر حجز رقم شهري');
+      });
+    };
+    return R;
+  }
+
+  window.RW_Sync = { createSync, createFirestoreRemote, newer };
+})();
 
 /* ==================== Bundled Medical Lexicon (offline) ====================
  * Approved radiology vocabulary used by the spelling assistant. It is seeded into the
@@ -3130,13 +3386,35 @@ window.RW_LEXICON = (function () {
   function updateSyncBadge() {
     const b = $('#backend-badge'); if (!b) return;
     const st = DB.sync;
-    if (DB.adapter.name !== 'firebase') { b.textContent = 'محلي'; b.className = 'badge local'; b.title = 'البيانات محفوظة على هذا الجهاز'; return; }
-    if (!st.online) { b.textContent = 'غير متصل'; b.className = 'badge sync-off'; b.title = 'سيتم ارسال التغييرات عند عودة الاتصال'; }
-    else if (st.pending) { b.textContent = 'جاري المزامنة…'; b.className = 'badge fb'; b.title = 'تغييرات بانتظار الوصول الى Firebase'; }
-    else { b.textContent = 'Firebase ✓'; b.className = 'badge sync-ok'; b.title = st.lastSync ? 'آخر مزامنة ' + fmtTs(st.lastSync.replace('Z', '')) : 'متصل'; }
+    if (!DB.cloud) { b.textContent = 'محلي'; b.className = 'badge local'; b.title = 'البيانات محفوظة على هذا الجهاز'; return; }
+    b.onclick = () => { if (isAdmin()) go('admin/firebase'); else DB.syncNow(); };
+    b.style.cursor = 'pointer';
+    if (st.needsLogin) { b.textContent = 'Firebase: يلزم تسجيل الدخول'; b.className = 'badge sync-off'; b.title = 'ادوات النظام ← Firebase'; }
+    else if (!st.online || !st.connected) { b.textContent = st.pending ? `غير متصل · ${st.pending} بانتظار الرفع` : 'غير متصل — العمل محلي'; b.className = 'badge sync-off'; b.title = 'كل شيء يحفظ على الجهاز ويرفع تلقائياً عند عودة الانترنت' + (st.error ? ' — ' + st.error : ''); }
+    else if (st.pending || st.syncing) { b.textContent = `جاري المزامنة${st.pending ? ' · ' + st.pending : '…'}`; b.className = 'badge fb'; b.title = 'تغييرات في طريقها الى Firebase'; }
+    else { b.textContent = 'Firebase ✓ متزامن'; b.className = 'badge sync-ok'; b.title = st.lastSync ? 'آخر مزامنة ' + fmtTs(toLocalTs(st.lastSync)) : 'متصل'; }
     if (st.conflicts) b.title += ` — تعارضات: ${st.conflicts}`;
   }
   window.addEventListener('rw-sync', updateSyncBadge);
+  const toLocalTs = iso => { const d = new Date(iso); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+  // another device changed data: refresh settings/dictionary, and re-render list pages (never an open form/editor)
+  let remoteT = null;
+  window.addEventListener('rw-remote-change', () => {
+    clearTimeout(remoteT);
+    remoteT = setTimeout(async () => {
+      await loadSettings();
+      reloadDictionary().catch(() => {});
+      const name = (location.hash.slice(1) || 'home').split('/')[0];
+      if (S.user && ['home', 'today', 'all', 'closing', 'archive', 'accounting'].includes(name) && !document.querySelector('#modal-root.open')) render();
+      else if (!S.user && document.querySelector('#join-box')) render(); // only the first-run screen, never a login form being typed in
+      refreshNavBadge().catch(() => {});
+    }, 600);
+  });
+  window.addEventListener('rw-sync-conflict', e => {
+    const d = e.detail || {};
+    toast(`تعارض مزامنة في ${d.store}: تم اعتماد النسخة الاحدث من جهاز آخر، ونسختك محفوظة في ادوات النظام ← Firebase`, 'err');
+    Acct.log({ user: S.user ? S.user.UserName : 'sync', action: 'Sync conflict', period: (d.mine && d.mine.PeriodKey) || '', recordId: d.mine ? (d.mine.PID || d.mine.PeriodKey || d.mine.ArchiveID || '') : '', description: `اعتمدت نسخة ${d.theirs && d.theirs._device} (${d.theirs && d.theirs._updatedAt}) بدلاً من نسخة هذا الجهاز (${d.mine && d.mine._updatedAt})` }).catch(() => {});
+  });
 
   async function render() {
     closeDrawer();
@@ -3219,8 +3497,9 @@ window.RW_LEXICON = (function () {
       S.dirtyGuard = null;
       Store.sdel('rw.user');
       S.user = null;
-      location.hash = '';
-      render();
+      // render exactly once: via hashchange when the hash changes, directly otherwise
+      if (location.hash && location.hash !== '#') location.hash = '';
+      else render();
     }
     const pwBtn = e.target.closest('.pw-toggle');
     if (pwBtn) {
@@ -3273,9 +3552,11 @@ window.RW_LEXICON = (function () {
           <div style="display:flex;flex-direction:column;gap:8px">
             <label class="btn ghost" style="width:100%">استيراد نسخة احتياطية (JSON)
               <input type="file" id="imp" accept=".json,application/json" hidden></label>
-            <button type="button" class="btn soft" id="demo-btn" style="width:100%">معاينة سريعة ببيانات تجريبية</button>
+            <button type="button" class="btn soft" id="join-btn" style="width:100%">ربط هذا الجهاز بمشروع Firebase موجود</button>
+            <button type="button" class="btn ghost" id="demo-btn" style="width:100%">معاينة سريعة ببيانات تجريبية</button>
           </div>
-          ${DB.firebaseError ? `<p style="color:var(--red);font-size:13px;margin-top:12px">تعذر الاتصال بـ Firebase: ${esc(DB.firebaseError)}</p>` : ''}
+          <div id="join-box"></div>
+          ${DB.sync.error ? `<p style="color:var(--red);font-size:13px;margin-top:12px">Firebase: ${esc(DB.sync.error)}</p>` : ''}
         </div>
       </div>`;
     $('#f').onsubmit = async e => {
@@ -3288,6 +3569,14 @@ window.RW_LEXICON = (function () {
     };
     $('#imp').onchange = e => importBackup(e.target.files[0], false).then(render);
     $('#demo-btn').onclick = () => seedDemoData();
+    $('#join-btn').onclick = () => firebaseConnectForm($('#join-box'), async st => {
+      if (!st.connected) return;
+      toast('تم الربط — جاري تنزيل البيانات…', 'info');
+      await DB.syncNow(); await loadSettings();
+      const n = (await DB.all('users')).length;
+      toast(n ? `تم تنزيل البيانات (${(await DB.all('patients')).length} مريض). سجل الدخول بحسابك المعتاد.` : 'تم الربط لكن المشروع فارغ — انشئ حساب المدير');
+      render();
+    }, { compact: true });
   };
 
   /* ================= Login ================= */
@@ -3308,7 +3597,7 @@ window.RW_LEXICON = (function () {
             </div>
             <button class="btn" style="width:100%;padding:10px">الدخول الى النظام</button>
           </form>
-          ${DB.firebaseError ? `<p style="color:var(--red);font-size:13px;margin-top:12px">تعذر الاتصال بـ Firebase، يعمل النظام على البيانات المحلية.</p>` : ''}
+          ${DB.cloud && DB.sync.needsLogin ? '<p class="tiny" style="color:var(--amber);margin-top:12px">المزامنة متوقفة حتى يعيد المدير تسجيل الدخول لحساب Firebase. العمل محلياً مستمر.</p>' : ''}
         </div>
       </div>`;
     const last = Store.get('rw.lastUser');
@@ -3768,6 +4057,7 @@ window.RW_LEXICON = (function () {
   const SPELL_CODES = new Set(['spelling', 'spelling-ar', 'missing-space', 'learned-close', 'unknown']);
   const FONTS = ['Times New Roman', 'Georgia', 'Arial', 'Calibri', 'Tahoma', 'Segoe UI', 'Cairo', 'Traditional Arabic'];
   const SIZES = [['1', '10'], ['2', '13'], ['3', '16'], ['4', '18'], ['5', '24'], ['6', '32']];
+  const HL_COLORS = [['#fff176', 'اصفر'], ['#b9f6ca', 'اخضر'], ['#b3e5fc', 'ازرق'], ['#f8bbd0', 'وردي'], ['#ffe0b2', 'برتقالي'], ['#e1bee7', 'بنفسجي']];
   const SYMBOLS = ['°', '±', '×', 'µ', '≤', '≥', '<', '>', '≈', '~', '→', '←', '↑', '↓', '½', '¼', '²', '³', '•', '✓', '✗', '‰', '%', '…', 'Ø', 'α', 'β', 'Δ', '«', '»'];
   const SECTIONS = ['CLINICAL DATA', 'TECHNIQUE', 'COMPARISON', 'FINDINGS', 'IMPRESSION', 'RECOMMENDATION', 'CONCLUSION'];
   const HL_OK = typeof Highlight !== 'undefined' && window.CSS && CSS.highlights;
@@ -3809,6 +4099,9 @@ window.RW_LEXICON = (function () {
         <div class="row">
           ${prevP ? `<a class="btn small ghost" href="#write/${prevP.PID}" title="${esc(prevP.PName)}">→ السابق</a>` : ''}
           ${nextP ? `<a class="btn small ghost" href="#write/${nextP.PID}" title="${esc(nextP.PName)}">التالي ←</a>` : ''}
+          <button class="btn small ghost ws-toggle" id="tg-info" title="اظهار / اخفاء لوحة بيانات المريض">👤 بيانات المريض</button>
+          <button class="btn small ghost ws-toggle" id="tg-side" title="اظهار / اخفاء المساعد والمعاينة">💡 المساعد</button>
+          <button class="btn small soft" id="tg-wide" title="توسيع مساحة الكتابة (اخفاء اللوحتين)">⇔ توسيع مساحة الكتابة</button>
           <button class="btn small ghost" id="focus-btn" title="وضع الكتابة بملء الشاشة (Ctrl+Shift+F)">⛶ ملء الشاشة</button>
           <a class="btn small ghost" href="javascript:history.back()">رجوع</a>
         </div>
@@ -3881,8 +4174,10 @@ window.RW_LEXICON = (function () {
               <button data-c="strikeThrough" title="يتوسطه خط"><s>S</s></button>
               <button data-c="superscript" title="نص علوي (مثل cm²)">x²</button>
               <button data-c="subscript" title="نص سفلي">x₂</button>
-              <button class="swatch" data-c="hiliteColor" data-v="#fff176" title="تظليل اصفر" style="background:#fff176"></button>
-              <button class="swatch" data-c="hiliteColor" data-v="#b9f6ca" title="تظليل اخضر" style="background:#b9f6ca"></button>
+              <span class="tb-label" title="تظليل النص">🖍</span>
+              ${HL_COLORS.map(([c, t]) => `<button class="swatch" data-c="hiliteColor" data-v="${c}" title="تظليل ${t}" style="background:${c}"></button>`).join('')}
+              <label class="hl-pick" title="اختيار لون تظليل مخصص"><input type="color" id="hlcolor" value="${esc(Store.get('rw.hlColor', '#ffcc80'))}"><span>لون آخر</span></label>
+              <button id="hl-last" title="تطبيق آخر لون تظليل مخصص" style="background:${esc(Store.get('rw.hlColor', '#ffcc80'))}" class="swatch hl-last"></button>
               <button data-c="hiliteColor" data-v="transparent" title="ازالة التظليل">⊘</button>
               <select id="lh" title="تباعد الاسطر"><option value="">تباعد الاسطر</option><option value="1">1.0</option><option value="1.15">1.15</option><option value="1.5">1.5</option><option value="2">2.0</option></select>
               <select id="tcase" title="حالة الاحرف للنص المحدد"><option value="">حالة الاحرف</option><option value="upper">ABC كبيرة</option><option value="lower">abc صغيرة</option><option value="title">Abc اول كل كلمة</option><option value="sentence">Abc. اول الجملة</option></select>
@@ -4171,7 +4466,16 @@ window.RW_LEXICON = (function () {
       if (b.dataset.c !== 'copy') afterEdit();
       updateToolbarState();
     });
-    $('#color').onchange = e => { ed.focus(); document.execCommand('foreColor', false, e.target.value); afterEdit(); };
+    $('#color').onchange = e => { restoreSel(); document.execCommand('foreColor', false, e.target.value); afterEdit(); };
+    const applyHl = c => {
+      if (readOnly) return;
+      restoreSel();
+      if (getSelection().isCollapsed) return toast('حدد النص المراد تظليله اولاً', 'info');
+      document.execCommand('hiliteColor', false, c); afterEdit();
+    };
+    $('#hlcolor').oninput = e => { $('#hl-last').style.background = e.target.value; };
+    $('#hlcolor').onchange = e => { Store.set('rw.hlColor', e.target.value); $('#hl-last').style.background = e.target.value; applyHl(e.target.value); };
+    $('#hl-last').onclick = () => applyHl(Store.get('rw.hlColor', '#ffcc80'));
     $('#fsize').onchange = e => { if (e.target.value) { restoreSel(); document.execCommand('fontSize', false, e.target.value); afterEdit(); } e.target.value = ''; };
     $('#ffont').onchange = e => { restoreSel(); const sel = getSelection(); if (sel.rangeCount && !sel.isCollapsed) { document.execCommand('fontName', false, e.target.value); afterEdit(); } else { ed.style.fontFamily = `'${e.target.value}'`; } };
 
@@ -4408,6 +4712,19 @@ window.RW_LEXICON = (function () {
       try { if (v && document.documentElement.requestFullscreen && !document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {}); else if (!v && document.fullscreenElement) document.exitFullscreen().catch(() => {}); } catch (e) { /* ignore */ }
     };
     $('#focus-btn').onclick = () => toggleFocus();
+    // bigger writing area: hide the patient panel and/or the assistant panel (remembered)
+    const ws = $('#ws');
+    const applyPanels = () => {
+      const noInfo = Store.get('rw.noInfo') === '1', noSide = Store.get('rw.noSide') === '1';
+      ws.classList.toggle('no-info', noInfo); ws.classList.toggle('no-side', noSide);
+      $('#tg-info').classList.toggle('off', noInfo); $('#tg-side').classList.toggle('off', noSide);
+      $('#tg-wide').textContent = noInfo && noSide ? '⇆ اظهار اللوحات' : '⇔ توسيع مساحة الكتابة';
+      if (!noSide) renderPreview();
+    };
+    $('#tg-info').onclick = () => { Store.set('rw.noInfo', Store.get('rw.noInfo') === '1' ? '0' : '1'); applyPanels(); };
+    $('#tg-side').onclick = () => { Store.set('rw.noSide', Store.get('rw.noSide') === '1' ? '0' : '1'); applyPanels(); };
+    $('#tg-wide').onclick = () => { const wide = Store.get('rw.noInfo') === '1' && Store.get('rw.noSide') === '1'; Store.set('rw.noInfo', wide ? '0' : '1'); Store.set('rw.noSide', wide ? '0' : '1'); applyPanels(); ed.focus(); };
+    applyPanels();
 
     /* ---------- keyboard ---------- */
     const onKey = e => {
@@ -5092,6 +5409,7 @@ window.RW_LEXICON = (function () {
   const ACTION_AR = {
     'Month opened': 'فتح شهر', 'Month closed': 'اغلاق شهر', 'Month reopened': 'اعادة فتح شهر', 'Closing snapshot generated': 'توليد لقطة الاغلاق',
     'Financial correction': 'تصحيح مالي', 'Patient added to historical period': 'اضافة مريض لفترة سابقة', 'Patient record changed': 'تعديل سجل مريض',
+    'Sync conflict': 'تعارض مزامنة', 'Sync enabled': 'تفعيل المزامنة',
     'Archive exported': 'تصدير أرشيف', 'Archive restored': 'استرجاع أرشيف', 'Patient deleted': 'حذف مريض', 'Database migrated': 'ترقية قاعدة البيانات',
     'Report changed in closed period': 'تعديل تقرير في شهر مغلق', 'Backup restored': 'استرجاع نسخة احتياطية', 'Dictionary changed': 'تعديل القاموس',
   };
@@ -5484,48 +5802,77 @@ window.RW_LEXICON = (function () {
 
     async firebase(el) {
       const cfg = DB.getBackendConfig();
-      const on = DB.adapter.name === 'firebase';
-      el.innerHTML = `<div class="card">
-        <div class="row" style="margin-bottom:12px">
-          <span>الوضع الحالي:</span>
-          <span class="badge ${on ? 'fb' : 'local'}">${on ? 'Firebase (سحابي + نسخة محلية)' : 'محلي فقط (على هذا الجهاز)'}</span>
+      const st = DB.sync;
+      const conflicts = (await DB.all('syncConflicts')).sort((x, y) => y.at.localeCompare(x.at));
+      const prov = (await DB.all('patients')).filter(p => p.SeqProvisional);
+      el.innerHTML = `
+        <div class="card">
+          <div class="row" style="margin-bottom:10px"><h2 style="margin:0">حالة المزامنة</h2><span class="spacer"></span>
+            ${DB.cloud ? '<button class="btn small" id="fb-sync">مزامنة الان</button>' : ''}</div>
+          ${DB.cloud ? `
+            <div class="kv"><span>الوضع</span><b>محلي اولاً + مزامنة Firebase (${esc((cfg.config && cfg.config.projectId) || '')})</b></div>
+            <div class="kv"><span>الانترنت</span><b class="${st.online ? 'ok-txt' : 'warn-txt'}">${st.online ? 'متوفر' : 'مقطوع — العمل مستمر محلياً'}</b></div>
+            <div class="kv"><span>الاتصال بـ Firebase</span><b class="${st.connected ? 'ok-txt' : 'warn-txt'}">${st.connected ? 'متصل' : st.needsLogin ? 'يلزم تسجيل الدخول' : 'غير متصل'}</b></div>
+            <div class="kv"><span>حساب المزامنة</span><b class="ltr-inline">${esc(st.user || '—')}</b></div>
+            <div class="kv"><span>تغييرات بانتظار الرفع</span><b>${st.pending}</b></div>
+            <div class="kv"><span>آخر مزامنة ناجحة</span><b>${st.lastSync ? fmtTs(toLocalTs(st.lastSync)) : '—'}</b></div>
+            <div class="kv"><span>سجلات بأرقام مؤقتة (سجلت بدون انترنت)</span><b>${prov.length}</b></div>
+            ${st.error ? `<div class="alert ${st.needsLogin ? 'warn' : 'err'}" style="margin-top:8px"><div>${esc(st.error)}</div></div>` : ''}
+            <div class="actions">
+              <button class="btn ghost small" id="fb-upall">اعادة رفع كل بيانات هذا الجهاز</button>
+              <button class="btn ghost small" id="fb-resync">مزامنة كاملة (دمج من جديد)</button>
+              <button class="btn red small" id="fb-off">ايقاف المزامنة على هذا الجهاز</button>
+            </div>` : '<p>الوضع الحالي: <span class="badge local">محلي فقط</span> — البيانات على هذا الجهاز فقط. فعّل Firebase لمشاركة البيانات بين عدة اجهزة مع الاستمرار بالعمل عند انقطاع الانترنت.</p>'}
         </div>
-        ${DB.firebaseError ? `<p style="color:var(--red)">خطأ الاتصال: ${esc(DB.firebaseError)}</p>` : ''}
-        ${on ? `<div class="kv"><span>الاتصال</span><b>${DB.sync.online ? 'متصل' : 'غير متصل (التغييرات محفوظة محلياً وترسل لاحقاً)'}</b></div>
-          <div class="kv"><span>تغييرات بانتظار الارسال</span><b>${DB.sync.pending}</b></div>
-          <div class="kv"><span>آخر مزامنة</span><b>${DB.sync.lastSync ? fmtTs(DB.sync.lastSync.replace('Z', '').slice(0, 19)) : '—'}</b></div>
-          <div class="kv"><span>تعارضات تم منعها</span><b>${DB.sync.conflicts}</b></div>` : ''}
-        <p class="muted tiny">تتم مزامنة كل البيانات (المرضى، الاشهر والأرشيف، القاموس…) عدا النسخ الاحتياطية المحفوظة محلياً. لا تكتب بيانات اقدم فوق بيانات احدث: يقارن النظام وقت التعديل لكل سجل.</p>
-        <p class="muted">لتفعيل المزامنة بين عدة اجهزة: انشئ مشروع Firebase، فعل Firestore و Anonymous sign-in، ثم الصق اعدادات تطبيق الويب (firebaseConfig) هنا.</p>
-        <div class="field"><label>firebaseConfig (JSON)</label>
-          <textarea id="fbc" class="code" placeholder='{"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'>${cfg.config ? esc(JSON.stringify(cfg.config, null, 2)) : ''}</textarea></div>
-        <div class="field" style="max-width:300px;margin-top:10px"><label>بادئة اسماء المجموعات (اختياري)</label><input id="fbp" class="ltr" value="${esc(cfg.prefix || '')}" placeholder="clinic1_"></div>
-        <div class="actions">
-          <button class="btn" id="fb-on">حفظ وتفعيل Firebase</button>
-          ${on ? '<button class="btn ghost" id="fb-up">رفع البيانات المحلية الى Firebase</button><button class="btn ghost" id="fb-down">تنزيل بيانات Firebase الى الجهاز</button>' : ''}
-          ${cfg.backend === 'firebase' ? '<button class="btn red" id="fb-off">الرجوع للوضع المحلي</button>' : ''}
-        </div>
-      </div>`;
-      $('#fb-on').onclick = () => {
-        const conf = parseConfig($('#fbc').value);
-        if (!conf) return toast('صيغة الاعدادات غير صحيحة', 'err');
-        if (!conf.projectId || !conf.apiKey) return toast('يجب ان تحتوي الاعدادات على apiKey و projectId', 'err');
-        DB.setBackendConfig({ backend: 'firebase', config: conf, prefix: $('#fbp').value.trim() });
-        toast('سيتم اعادة التحميل...'); setTimeout(() => location.reload(), 600);
-      };
-      const off = $('#fb-off'); if (off) off.onclick = () => { DB.setBackendConfig({ ...cfg, backend: 'local' }); location.reload(); };
-      const up = $('#fb-up'); if (up) up.onclick = async () => {
-        const ok = await showModal({ title: 'رفع البيانات الى Firebase', message: 'رفع البيانات المحلية الى Firebase؟ يتم رفع السجلات الجديدة او الاحدث فقط؛ السجلات الاحدث في السحابة لا تستبدل.', confirmText: 'رفع الان' });
-        if (!ok) return;
-        up.disabled = true;
-        try { const c = await DB.copy(DB.LocalAdapter, DB.FirebaseAdapter); toast(`تم الرفع: ${c.patients} مريض، ${c.monthlyArchives || 0} أرشيف — تم تجاوز ${c.skippedNewerOnTarget} سجل احدث في السحابة`); }
-        catch (e) { toast(errMsg(e), 'err'); } up.disabled = false;
-      };
-      const down = $('#fb-down'); if (down) down.onclick = async () => {
-        down.disabled = true;
-        try { const c = await DB.copy(DB.FirebaseAdapter, DB.LocalAdapter); toast(`تم التنزيل: ${c.patients} مريض — تم تجاوز ${c.skippedNewerOnTarget} سجل احدث على الجهاز`); }
-        catch (e) { toast(errMsg(e), 'err'); } down.disabled = false;
-      };
+
+        <div class="card" id="fb-connect"></div>
+
+        ${conflicts.length ? `<div class="card"><h2>تعارضات المزامنة (${conflicts.length})</h2>
+          <p class="muted tiny">عندما يعدل جهازان نفس السجل بدون اتصال، تعتمد النسخة الاحدث تلقائياً وتحفظ النسخة الاخرى هنا حتى لا تضيع.</p>
+          <div class="table-wrap"><table class="list"><thead><tr><th>الوقت</th><th>السجل</th><th>نسخة هذا الجهاز</th><th>النسخة المعتمدة</th><th></th></tr></thead><tbody>
+          ${conflicts.map(c => `<tr><td class="num tiny">${fmtTs(toLocalTs(c.at))}</td><td>${esc(c.store)} / ${esc(c.key)}</td>
+            <td class="tiny">${esc((c.mine && (c.mine.PName || '')) + ' ' + plainText(c.mine && c.mine.RTXT).slice(0, 80))}<br><span class="muted">${esc(c.mine && c.mine._updatedAt)}</span></td>
+            <td class="tiny">${esc((c.theirs && (c.theirs.PName || '')) + ' ' + plainText(c.theirs && c.theirs.RTXT).slice(0, 80))}<br><span class="muted">${esc(c.theirs && c.theirs._updatedAt)}</span></td>
+            <td class="actions-cell"><button class="btn small soft" data-keep="${esc(c.id)}">اعتماد نسختي</button><button class="btn small ghost" data-drop="${esc(c.id)}">تجاهل</button></td></tr>`).join('')}
+          </tbody></table></div></div>` : ''}
+
+        <details class="card guide" ${DB.cloud ? '' : 'open'}>
+          <summary><b>خطوات فتح مشروع Firebase (مرة واحدة فقط)</b></summary>
+          <ol>
+            <li>افتح <span class="ltr-inline">console.firebase.google.com</span> بحساب Google الخاص بالمستشفى ← <b>Add project / انشاء مشروع</b> ← اكتب اسماً مثل <span class="ltr-inline">shifaa-reports</span> ← يمكن ايقاف Google Analytics ← <b>Create</b>.</li>
+            <li>من القائمة: <b>Build ← Firestore Database ← Create database</b> ← اختر موقعاً قريباً (مثل <span class="ltr-inline">europe-west3</span> فرانكفورت، او منطقة الشرق الاوسط ان ظهرت) — <b>لا يمكن تغييره لاحقاً</b> ← اختر <b>Production mode</b>.</li>
+            <li><b>Build ← Authentication ← Get started ← Sign-in method</b> ← فعّل <b>Email/Password</b>. ثم من تبويب <b>Users ← Add user</b> انشئ حساب المزامنة، مثل <span class="ltr-inline">reports@shifaa-hospital.iq</span> مع كلمة سر قوية. (هذا الحساب للمزامنة فقط وهو غير حسابات مستخدمي البرنامج).</li>
+            <li>رمز الترس ⚙ <b>Project settings ← General ← Your apps</b> ← اضغط ايقونة الويب <b>&lt;/&gt;</b> ← اكتب اسماً (report-writer) ← <b>Register app</b> (بدون Hosting) ← انسخ كتلة <span class="ltr-inline">firebaseConfig</span>.</li>
+            <li><b>Firestore Database ← Rules</b> ← امسح المحتوى والصق القواعد التي يولدها البرنامج ادناه (بعد كتابة بريد حساب المزامنة) ← <b>Publish</b>. هذه القواعد تمنع اي شخص غير حساب المزامنة من قراءة بيانات المرضى.</li>
+            <li>هنا في البرنامج: الصق <span class="ltr-inline">firebaseConfig</span> واكتب البريد وكلمة السر ← <b>ربط وتفعيل المزامنة</b>. سيتم رفع كل البيانات الموجودة على هذا الجهاز.</li>
+            <li>على كل جهاز آخر: افتح نفس الملف <span class="ltr-inline">report_writing.html</span> ← في شاشة البداية اختر <b>ربط هذا الجهاز بمشروع Firebase موجود</b> ← نفس الاعدادات والبريد ← تنزل البيانات تلقائياً ثم ادخل بحسابك المعتاد.</li>
+          </ol>
+          <div class="alert info"><div><b>عند انقطاع الانترنت:</b> استمر بالعمل بشكل طبيعي (تسجيل، كتابة تقارير، طباعة، بحث، اغلاق…). كل شيء يحفظ على الجهاز فوراً ويظهر في الشريط «غير متصل · N بانتظار الرفع»، ويرفع تلقائياً عند عودة الاتصال.
+            المرضى المسجلون بدون انترنت يأخذون رقماً شهرياً مؤقتاً؛ اذا تكرر رقم بين جهازين يطلب البرنامج اعادة ترقيمه قبل اغلاق الشهر.</div></div>
+          <p class="muted tiny">الخطة المجانية (Spark) تكفي عادة لعيادة واحدة: 50 الف قراءة و 20 الف كتابة يومياً و 1GB تخزين. استمر باخذ نسخ احتياطية دورية.</p>
+        </details>`;
+
+      firebaseConnectForm($('#fb-connect'), () => routes.admin('firebase'));
+      const on = (id, fn) => { const x = $(id); if (x) x.onclick = fn; };
+      on('#fb-sync', async () => { $('#fb-sync').disabled = true; const r = await DB.syncNow(); toast(r.error ? 'تعذرت المزامنة: ' + r.error : 'تمت المزامنة', r.error ? 'err' : 'ok'); routes.admin('firebase'); });
+      on('#fb-upall', async () => { const n = await DB.Sync.queueAll(); toast(`تمت جدولة ${n} سجل للرفع`); await DB.syncNow(); routes.admin('firebase'); });
+      on('#fb-resync', async () => {
+        const ok = await showModal({ title: 'مزامنة كاملة', message: 'سيتم مقارنة كل السجلات بين هذا الجهاز و Firebase من جديد (السجل الاحدث يبقى). قد تستهلك قراءات اكثر.', confirmText: 'ابدأ' });
+        if (!ok) return; await DB.Sync.resetCursors(); await DB.syncNow(); toast('تمت المزامنة الكاملة'); routes.admin('firebase');
+      });
+      on('#fb-off', async () => {
+        const ok = await showModal({ title: 'ايقاف المزامنة', message: 'سيبقى هذا الجهاز يعمل محلياً بكل بياناته الحالية، ولن يرسل او يستقبل تغييرات. يمكن اعادة التفعيل لاحقاً.', confirmText: 'ايقاف', danger: true });
+        if (!ok) return; await DB.disableFirebase(); toast('تم ايقاف المزامنة'); routes.admin('firebase');
+      });
+      $$('[data-keep]', el).forEach(b => { b.onclick = async () => {
+        const c = await DB.get('syncConflicts', b.dataset.keep);
+        const cur = await DB.get(c.store, c.store === 'patients' ? Number(c.key) : c.key);
+        await DB.put(c.store, { ...c.mine, _rev: cur ? cur._rev : c.mine._rev });
+        await DB.del('syncConflicts', c.id);
+        await Acct.log({ user: S.user.UserName, action: 'Sync conflict', recordId: c.key, description: 'اعتماد نسخة هذا الجهاز يدوياً' });
+        toast('تم اعتماد نسختك وسترفع'); routes.admin('firebase');
+      }; });
+      $$('[data-drop]', el).forEach(b => { b.onclick = async () => { await DB.del('syncConflicts', b.dataset.drop); routes.admin('firebase'); }; });
     },
 
     async backup(el) {
@@ -5672,6 +6019,58 @@ window.RW_LEXICON = (function () {
     };
     box.scrollIntoView({ behavior: 'smooth' });
   }
+
+  const rulesFor = email => `rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // only the clinic's sync account can read or write
+    match /{document=**} {
+      allow read, write: if request.auth != null
+        && request.auth.token.email == '${(email || 'reports@example.com').trim().toLowerCase()}';
+    }
+  }
+}`;
+  /** Firebase connection form (admin page and first-run "join" screen) */
+  function firebaseConnectForm(box, onDone, { compact = false } = {}) {
+    const cfg = DB.getBackendConfig();
+    box.innerHTML = `
+      ${compact ? '' : `<h2>${DB.cloud ? 'تعديل الربط / اعادة تسجيل الدخول' : 'ربط وتفعيل المزامنة'}</h2>`}
+      <div class="field"><label>firebaseConfig (انسخه من Project settings)</label>
+        <textarea id="fbc" class="code" rows="${compact ? 5 : 7}" placeholder='const firebaseConfig = { apiKey: "...", authDomain: "...", projectId: "...", appId: "..." };'>${cfg.config ? esc(JSON.stringify(cfg.config, null, 2)) : ''}</textarea></div>
+      <div class="grid" style="margin-top:8px">
+        <div class="field"><label>بريد حساب المزامنة</label><input id="fbe" class="ltr" type="email" autocomplete="username" value="${esc(cfg.email || '')}" placeholder="reports@..."></div>
+        <div class="field"><label>كلمة السر (لا تحفظ في البرنامج)</label><input id="fbw" class="ltr" type="password" autocomplete="current-password"></div>
+        ${compact ? '' : `<div class="field"><label>بادئة المجموعات (اختياري، لعدة عيادات في مشروع واحد)</label><input id="fbp" class="ltr" value="${esc(cfg.prefix || '')}" placeholder="clinic1_"></div>`}
+      </div>
+      ${compact ? '' : `<details style="margin-top:8px"><summary class="tiny">قواعد الحماية (Firestore Rules) لهذا البريد — انسخها الى Firebase</summary>
+        <textarea id="fbrules" class="code" rows="10" readonly></textarea><button type="button" class="btn small ghost" id="fbcopy">نسخ القواعد</button></details>`}
+      <div class="actions"><button class="btn" id="fb-go">${DB.cloud ? 'حفظ وتسجيل الدخول' : 'ربط وتفعيل المزامنة'}</button><span id="fb-msg" class="tiny"></span></div>`;
+    const rules = () => { const r = $('#fbrules', box); if (r) r.value = rulesFor($('#fbe', box).value); };
+    $('#fbe', box).oninput = rules; rules();
+    const cp = $('#fbcopy', box); if (cp) cp.onclick = async () => { try { await navigator.clipboard.writeText($('#fbrules', box).value); toast('تم نسخ القواعد'); } catch (e) { $('#fbrules', box).select(); } };
+    $('#fb-go', box).onclick = async () => {
+      const conf = parseConfig($('#fbc', box).value);
+      if (!conf || !conf.projectId || !conf.apiKey) return toast('الصق firebaseConfig كاملاً (يحتوي apiKey و projectId)', 'err');
+      const email = $('#fbe', box).value.trim(), password = $('#fbw', box).value;
+      if (!email || !password) return toast('اكتب بريد وكلمة سر حساب المزامنة', 'err');
+      if (!navigator.onLine) return toast('الربط لاول مرة يحتاج انترنت. بعد ذلك يعمل البرنامج بدونه.', 'err');
+      const btn = $('#fb-go', box); btn.disabled = true; $('#fb-msg', box).textContent = 'جاري الاتصال…';
+      const st = await DB.enableFirebase({ config: conf, prefix: $('#fbp', box) ? $('#fbp', box).value.trim() : (cfg.prefix || ''), email, authMode: 'email' }, { email, password });
+      btn.disabled = false;
+      if (st.connected) { toast(`تم الربط بـ Firebase (${conf.projectId}) والمزامنة تعمل`); if (S.user) Acct.log({ user: S.user.UserName, action: 'Sync enabled', description: `Firebase ${conf.projectId} — ${email}` }).catch(() => {}); }
+      else { $('#fb-msg', box).textContent = ''; toast('تعذر الربط: ' + friendlyFbError(st.error), 'err'); }
+      onDone && onDone(st);
+    };
+  }
+  const friendlyFbError = msg => {
+    const m = String(msg || '');
+    if (/wrong-password|invalid-credential|invalid-login/i.test(m)) return 'البريد او كلمة السر غير صحيحة';
+    if (/user-not-found/i.test(m)) return 'الحساب غير موجود — انشئه في Authentication ← Users';
+    if (/operation-not-allowed/i.test(m)) return 'فعّل Email/Password في Authentication ← Sign-in method';
+    if (/permission|insufficient/i.test(m)) return 'قواعد Firestore ترفض هذا الحساب — انشر القواعد الصحيحة';
+    if (/api-key|invalid-api/i.test(m)) return 'firebaseConfig غير صحيح';
+    return m;
+  };
 
   function parseConfig(text) {
     const body = (text.match(/\{[\s\S]*\}/) || [''])[0];

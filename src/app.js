@@ -365,13 +365,35 @@
   function updateSyncBadge() {
     const b = $('#backend-badge'); if (!b) return;
     const st = DB.sync;
-    if (DB.adapter.name !== 'firebase') { b.textContent = 'محلي'; b.className = 'badge local'; b.title = 'البيانات محفوظة على هذا الجهاز'; return; }
-    if (!st.online) { b.textContent = 'غير متصل'; b.className = 'badge sync-off'; b.title = 'سيتم ارسال التغييرات عند عودة الاتصال'; }
-    else if (st.pending) { b.textContent = 'جاري المزامنة…'; b.className = 'badge fb'; b.title = 'تغييرات بانتظار الوصول الى Firebase'; }
-    else { b.textContent = 'Firebase ✓'; b.className = 'badge sync-ok'; b.title = st.lastSync ? 'آخر مزامنة ' + fmtTs(st.lastSync.replace('Z', '')) : 'متصل'; }
+    if (!DB.cloud) { b.textContent = 'محلي'; b.className = 'badge local'; b.title = 'البيانات محفوظة على هذا الجهاز'; return; }
+    b.onclick = () => { if (isAdmin()) go('admin/firebase'); else DB.syncNow(); };
+    b.style.cursor = 'pointer';
+    if (st.needsLogin) { b.textContent = 'Firebase: يلزم تسجيل الدخول'; b.className = 'badge sync-off'; b.title = 'ادوات النظام ← Firebase'; }
+    else if (!st.online || !st.connected) { b.textContent = st.pending ? `غير متصل · ${st.pending} بانتظار الرفع` : 'غير متصل — العمل محلي'; b.className = 'badge sync-off'; b.title = 'كل شيء يحفظ على الجهاز ويرفع تلقائياً عند عودة الانترنت' + (st.error ? ' — ' + st.error : ''); }
+    else if (st.pending || st.syncing) { b.textContent = `جاري المزامنة${st.pending ? ' · ' + st.pending : '…'}`; b.className = 'badge fb'; b.title = 'تغييرات في طريقها الى Firebase'; }
+    else { b.textContent = 'Firebase ✓ متزامن'; b.className = 'badge sync-ok'; b.title = st.lastSync ? 'آخر مزامنة ' + fmtTs(toLocalTs(st.lastSync)) : 'متصل'; }
     if (st.conflicts) b.title += ` — تعارضات: ${st.conflicts}`;
   }
   window.addEventListener('rw-sync', updateSyncBadge);
+  const toLocalTs = iso => { const d = new Date(iso); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+  // another device changed data: refresh settings/dictionary, and re-render list pages (never an open form/editor)
+  let remoteT = null;
+  window.addEventListener('rw-remote-change', () => {
+    clearTimeout(remoteT);
+    remoteT = setTimeout(async () => {
+      await loadSettings();
+      reloadDictionary().catch(() => {});
+      const name = (location.hash.slice(1) || 'home').split('/')[0];
+      if (S.user && ['home', 'today', 'all', 'closing', 'archive', 'accounting'].includes(name) && !document.querySelector('#modal-root.open')) render();
+      else if (!S.user && document.querySelector('#join-box')) render(); // only the first-run screen, never a login form being typed in
+      refreshNavBadge().catch(() => {});
+    }, 600);
+  });
+  window.addEventListener('rw-sync-conflict', e => {
+    const d = e.detail || {};
+    toast(`تعارض مزامنة في ${d.store}: تم اعتماد النسخة الاحدث من جهاز آخر، ونسختك محفوظة في ادوات النظام ← Firebase`, 'err');
+    Acct.log({ user: S.user ? S.user.UserName : 'sync', action: 'Sync conflict', period: (d.mine && d.mine.PeriodKey) || '', recordId: d.mine ? (d.mine.PID || d.mine.PeriodKey || d.mine.ArchiveID || '') : '', description: `اعتمدت نسخة ${d.theirs && d.theirs._device} (${d.theirs && d.theirs._updatedAt}) بدلاً من نسخة هذا الجهاز (${d.mine && d.mine._updatedAt})` }).catch(() => {});
+  });
 
   async function render() {
     closeDrawer();
@@ -454,8 +476,9 @@
       S.dirtyGuard = null;
       Store.sdel('rw.user');
       S.user = null;
-      location.hash = '';
-      render();
+      // render exactly once: via hashchange when the hash changes, directly otherwise
+      if (location.hash && location.hash !== '#') location.hash = '';
+      else render();
     }
     const pwBtn = e.target.closest('.pw-toggle');
     if (pwBtn) {
@@ -508,9 +531,11 @@
           <div style="display:flex;flex-direction:column;gap:8px">
             <label class="btn ghost" style="width:100%">استيراد نسخة احتياطية (JSON)
               <input type="file" id="imp" accept=".json,application/json" hidden></label>
-            <button type="button" class="btn soft" id="demo-btn" style="width:100%">معاينة سريعة ببيانات تجريبية</button>
+            <button type="button" class="btn soft" id="join-btn" style="width:100%">ربط هذا الجهاز بمشروع Firebase موجود</button>
+            <button type="button" class="btn ghost" id="demo-btn" style="width:100%">معاينة سريعة ببيانات تجريبية</button>
           </div>
-          ${DB.firebaseError ? `<p style="color:var(--red);font-size:13px;margin-top:12px">تعذر الاتصال بـ Firebase: ${esc(DB.firebaseError)}</p>` : ''}
+          <div id="join-box"></div>
+          ${DB.sync.error ? `<p style="color:var(--red);font-size:13px;margin-top:12px">Firebase: ${esc(DB.sync.error)}</p>` : ''}
         </div>
       </div>`;
     $('#f').onsubmit = async e => {
@@ -523,6 +548,14 @@
     };
     $('#imp').onchange = e => importBackup(e.target.files[0], false).then(render);
     $('#demo-btn').onclick = () => seedDemoData();
+    $('#join-btn').onclick = () => firebaseConnectForm($('#join-box'), async st => {
+      if (!st.connected) return;
+      toast('تم الربط — جاري تنزيل البيانات…', 'info');
+      await DB.syncNow(); await loadSettings();
+      const n = (await DB.all('users')).length;
+      toast(n ? `تم تنزيل البيانات (${(await DB.all('patients')).length} مريض). سجل الدخول بحسابك المعتاد.` : 'تم الربط لكن المشروع فارغ — انشئ حساب المدير');
+      render();
+    }, { compact: true });
   };
 
   /* ================= Login ================= */
@@ -543,7 +576,7 @@
             </div>
             <button class="btn" style="width:100%;padding:10px">الدخول الى النظام</button>
           </form>
-          ${DB.firebaseError ? `<p style="color:var(--red);font-size:13px;margin-top:12px">تعذر الاتصال بـ Firebase، يعمل النظام على البيانات المحلية.</p>` : ''}
+          ${DB.cloud && DB.sync.needsLogin ? '<p class="tiny" style="color:var(--amber);margin-top:12px">المزامنة متوقفة حتى يعيد المدير تسجيل الدخول لحساب Firebase. العمل محلياً مستمر.</p>' : ''}
         </div>
       </div>`;
     const last = Store.get('rw.lastUser');
@@ -1003,6 +1036,7 @@
   const SPELL_CODES = new Set(['spelling', 'spelling-ar', 'missing-space', 'learned-close', 'unknown']);
   const FONTS = ['Times New Roman', 'Georgia', 'Arial', 'Calibri', 'Tahoma', 'Segoe UI', 'Cairo', 'Traditional Arabic'];
   const SIZES = [['1', '10'], ['2', '13'], ['3', '16'], ['4', '18'], ['5', '24'], ['6', '32']];
+  const HL_COLORS = [['#fff176', 'اصفر'], ['#b9f6ca', 'اخضر'], ['#b3e5fc', 'ازرق'], ['#f8bbd0', 'وردي'], ['#ffe0b2', 'برتقالي'], ['#e1bee7', 'بنفسجي']];
   const SYMBOLS = ['°', '±', '×', 'µ', '≤', '≥', '<', '>', '≈', '~', '→', '←', '↑', '↓', '½', '¼', '²', '³', '•', '✓', '✗', '‰', '%', '…', 'Ø', 'α', 'β', 'Δ', '«', '»'];
   const SECTIONS = ['CLINICAL DATA', 'TECHNIQUE', 'COMPARISON', 'FINDINGS', 'IMPRESSION', 'RECOMMENDATION', 'CONCLUSION'];
   const HL_OK = typeof Highlight !== 'undefined' && window.CSS && CSS.highlights;
@@ -1044,6 +1078,9 @@
         <div class="row">
           ${prevP ? `<a class="btn small ghost" href="#write/${prevP.PID}" title="${esc(prevP.PName)}">→ السابق</a>` : ''}
           ${nextP ? `<a class="btn small ghost" href="#write/${nextP.PID}" title="${esc(nextP.PName)}">التالي ←</a>` : ''}
+          <button class="btn small ghost ws-toggle" id="tg-info" title="اظهار / اخفاء لوحة بيانات المريض">👤 بيانات المريض</button>
+          <button class="btn small ghost ws-toggle" id="tg-side" title="اظهار / اخفاء المساعد والمعاينة">💡 المساعد</button>
+          <button class="btn small soft" id="tg-wide" title="توسيع مساحة الكتابة (اخفاء اللوحتين)">⇔ توسيع مساحة الكتابة</button>
           <button class="btn small ghost" id="focus-btn" title="وضع الكتابة بملء الشاشة (Ctrl+Shift+F)">⛶ ملء الشاشة</button>
           <a class="btn small ghost" href="javascript:history.back()">رجوع</a>
         </div>
@@ -1116,8 +1153,10 @@
               <button data-c="strikeThrough" title="يتوسطه خط"><s>S</s></button>
               <button data-c="superscript" title="نص علوي (مثل cm²)">x²</button>
               <button data-c="subscript" title="نص سفلي">x₂</button>
-              <button class="swatch" data-c="hiliteColor" data-v="#fff176" title="تظليل اصفر" style="background:#fff176"></button>
-              <button class="swatch" data-c="hiliteColor" data-v="#b9f6ca" title="تظليل اخضر" style="background:#b9f6ca"></button>
+              <span class="tb-label" title="تظليل النص">🖍</span>
+              ${HL_COLORS.map(([c, t]) => `<button class="swatch" data-c="hiliteColor" data-v="${c}" title="تظليل ${t}" style="background:${c}"></button>`).join('')}
+              <label class="hl-pick" title="اختيار لون تظليل مخصص"><input type="color" id="hlcolor" value="${esc(Store.get('rw.hlColor', '#ffcc80'))}"><span>لون آخر</span></label>
+              <button id="hl-last" title="تطبيق آخر لون تظليل مخصص" style="background:${esc(Store.get('rw.hlColor', '#ffcc80'))}" class="swatch hl-last"></button>
               <button data-c="hiliteColor" data-v="transparent" title="ازالة التظليل">⊘</button>
               <select id="lh" title="تباعد الاسطر"><option value="">تباعد الاسطر</option><option value="1">1.0</option><option value="1.15">1.15</option><option value="1.5">1.5</option><option value="2">2.0</option></select>
               <select id="tcase" title="حالة الاحرف للنص المحدد"><option value="">حالة الاحرف</option><option value="upper">ABC كبيرة</option><option value="lower">abc صغيرة</option><option value="title">Abc اول كل كلمة</option><option value="sentence">Abc. اول الجملة</option></select>
@@ -1406,7 +1445,16 @@
       if (b.dataset.c !== 'copy') afterEdit();
       updateToolbarState();
     });
-    $('#color').onchange = e => { ed.focus(); document.execCommand('foreColor', false, e.target.value); afterEdit(); };
+    $('#color').onchange = e => { restoreSel(); document.execCommand('foreColor', false, e.target.value); afterEdit(); };
+    const applyHl = c => {
+      if (readOnly) return;
+      restoreSel();
+      if (getSelection().isCollapsed) return toast('حدد النص المراد تظليله اولاً', 'info');
+      document.execCommand('hiliteColor', false, c); afterEdit();
+    };
+    $('#hlcolor').oninput = e => { $('#hl-last').style.background = e.target.value; };
+    $('#hlcolor').onchange = e => { Store.set('rw.hlColor', e.target.value); $('#hl-last').style.background = e.target.value; applyHl(e.target.value); };
+    $('#hl-last').onclick = () => applyHl(Store.get('rw.hlColor', '#ffcc80'));
     $('#fsize').onchange = e => { if (e.target.value) { restoreSel(); document.execCommand('fontSize', false, e.target.value); afterEdit(); } e.target.value = ''; };
     $('#ffont').onchange = e => { restoreSel(); const sel = getSelection(); if (sel.rangeCount && !sel.isCollapsed) { document.execCommand('fontName', false, e.target.value); afterEdit(); } else { ed.style.fontFamily = `'${e.target.value}'`; } };
 
@@ -1643,6 +1691,19 @@
       try { if (v && document.documentElement.requestFullscreen && !document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {}); else if (!v && document.fullscreenElement) document.exitFullscreen().catch(() => {}); } catch (e) { /* ignore */ }
     };
     $('#focus-btn').onclick = () => toggleFocus();
+    // bigger writing area: hide the patient panel and/or the assistant panel (remembered)
+    const ws = $('#ws');
+    const applyPanels = () => {
+      const noInfo = Store.get('rw.noInfo') === '1', noSide = Store.get('rw.noSide') === '1';
+      ws.classList.toggle('no-info', noInfo); ws.classList.toggle('no-side', noSide);
+      $('#tg-info').classList.toggle('off', noInfo); $('#tg-side').classList.toggle('off', noSide);
+      $('#tg-wide').textContent = noInfo && noSide ? '⇆ اظهار اللوحات' : '⇔ توسيع مساحة الكتابة';
+      if (!noSide) renderPreview();
+    };
+    $('#tg-info').onclick = () => { Store.set('rw.noInfo', Store.get('rw.noInfo') === '1' ? '0' : '1'); applyPanels(); };
+    $('#tg-side').onclick = () => { Store.set('rw.noSide', Store.get('rw.noSide') === '1' ? '0' : '1'); applyPanels(); };
+    $('#tg-wide').onclick = () => { const wide = Store.get('rw.noInfo') === '1' && Store.get('rw.noSide') === '1'; Store.set('rw.noInfo', wide ? '0' : '1'); Store.set('rw.noSide', wide ? '0' : '1'); applyPanels(); ed.focus(); };
+    applyPanels();
 
     /* ---------- keyboard ---------- */
     const onKey = e => {
@@ -2327,6 +2388,7 @@
   const ACTION_AR = {
     'Month opened': 'فتح شهر', 'Month closed': 'اغلاق شهر', 'Month reopened': 'اعادة فتح شهر', 'Closing snapshot generated': 'توليد لقطة الاغلاق',
     'Financial correction': 'تصحيح مالي', 'Patient added to historical period': 'اضافة مريض لفترة سابقة', 'Patient record changed': 'تعديل سجل مريض',
+    'Sync conflict': 'تعارض مزامنة', 'Sync enabled': 'تفعيل المزامنة',
     'Archive exported': 'تصدير أرشيف', 'Archive restored': 'استرجاع أرشيف', 'Patient deleted': 'حذف مريض', 'Database migrated': 'ترقية قاعدة البيانات',
     'Report changed in closed period': 'تعديل تقرير في شهر مغلق', 'Backup restored': 'استرجاع نسخة احتياطية', 'Dictionary changed': 'تعديل القاموس',
   };
@@ -2719,48 +2781,77 @@
 
     async firebase(el) {
       const cfg = DB.getBackendConfig();
-      const on = DB.adapter.name === 'firebase';
-      el.innerHTML = `<div class="card">
-        <div class="row" style="margin-bottom:12px">
-          <span>الوضع الحالي:</span>
-          <span class="badge ${on ? 'fb' : 'local'}">${on ? 'Firebase (سحابي + نسخة محلية)' : 'محلي فقط (على هذا الجهاز)'}</span>
+      const st = DB.sync;
+      const conflicts = (await DB.all('syncConflicts')).sort((x, y) => y.at.localeCompare(x.at));
+      const prov = (await DB.all('patients')).filter(p => p.SeqProvisional);
+      el.innerHTML = `
+        <div class="card">
+          <div class="row" style="margin-bottom:10px"><h2 style="margin:0">حالة المزامنة</h2><span class="spacer"></span>
+            ${DB.cloud ? '<button class="btn small" id="fb-sync">مزامنة الان</button>' : ''}</div>
+          ${DB.cloud ? `
+            <div class="kv"><span>الوضع</span><b>محلي اولاً + مزامنة Firebase (${esc((cfg.config && cfg.config.projectId) || '')})</b></div>
+            <div class="kv"><span>الانترنت</span><b class="${st.online ? 'ok-txt' : 'warn-txt'}">${st.online ? 'متوفر' : 'مقطوع — العمل مستمر محلياً'}</b></div>
+            <div class="kv"><span>الاتصال بـ Firebase</span><b class="${st.connected ? 'ok-txt' : 'warn-txt'}">${st.connected ? 'متصل' : st.needsLogin ? 'يلزم تسجيل الدخول' : 'غير متصل'}</b></div>
+            <div class="kv"><span>حساب المزامنة</span><b class="ltr-inline">${esc(st.user || '—')}</b></div>
+            <div class="kv"><span>تغييرات بانتظار الرفع</span><b>${st.pending}</b></div>
+            <div class="kv"><span>آخر مزامنة ناجحة</span><b>${st.lastSync ? fmtTs(toLocalTs(st.lastSync)) : '—'}</b></div>
+            <div class="kv"><span>سجلات بأرقام مؤقتة (سجلت بدون انترنت)</span><b>${prov.length}</b></div>
+            ${st.error ? `<div class="alert ${st.needsLogin ? 'warn' : 'err'}" style="margin-top:8px"><div>${esc(st.error)}</div></div>` : ''}
+            <div class="actions">
+              <button class="btn ghost small" id="fb-upall">اعادة رفع كل بيانات هذا الجهاز</button>
+              <button class="btn ghost small" id="fb-resync">مزامنة كاملة (دمج من جديد)</button>
+              <button class="btn red small" id="fb-off">ايقاف المزامنة على هذا الجهاز</button>
+            </div>` : '<p>الوضع الحالي: <span class="badge local">محلي فقط</span> — البيانات على هذا الجهاز فقط. فعّل Firebase لمشاركة البيانات بين عدة اجهزة مع الاستمرار بالعمل عند انقطاع الانترنت.</p>'}
         </div>
-        ${DB.firebaseError ? `<p style="color:var(--red)">خطأ الاتصال: ${esc(DB.firebaseError)}</p>` : ''}
-        ${on ? `<div class="kv"><span>الاتصال</span><b>${DB.sync.online ? 'متصل' : 'غير متصل (التغييرات محفوظة محلياً وترسل لاحقاً)'}</b></div>
-          <div class="kv"><span>تغييرات بانتظار الارسال</span><b>${DB.sync.pending}</b></div>
-          <div class="kv"><span>آخر مزامنة</span><b>${DB.sync.lastSync ? fmtTs(DB.sync.lastSync.replace('Z', '').slice(0, 19)) : '—'}</b></div>
-          <div class="kv"><span>تعارضات تم منعها</span><b>${DB.sync.conflicts}</b></div>` : ''}
-        <p class="muted tiny">تتم مزامنة كل البيانات (المرضى، الاشهر والأرشيف، القاموس…) عدا النسخ الاحتياطية المحفوظة محلياً. لا تكتب بيانات اقدم فوق بيانات احدث: يقارن النظام وقت التعديل لكل سجل.</p>
-        <p class="muted">لتفعيل المزامنة بين عدة اجهزة: انشئ مشروع Firebase، فعل Firestore و Anonymous sign-in، ثم الصق اعدادات تطبيق الويب (firebaseConfig) هنا.</p>
-        <div class="field"><label>firebaseConfig (JSON)</label>
-          <textarea id="fbc" class="code" placeholder='{"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'>${cfg.config ? esc(JSON.stringify(cfg.config, null, 2)) : ''}</textarea></div>
-        <div class="field" style="max-width:300px;margin-top:10px"><label>بادئة اسماء المجموعات (اختياري)</label><input id="fbp" class="ltr" value="${esc(cfg.prefix || '')}" placeholder="clinic1_"></div>
-        <div class="actions">
-          <button class="btn" id="fb-on">حفظ وتفعيل Firebase</button>
-          ${on ? '<button class="btn ghost" id="fb-up">رفع البيانات المحلية الى Firebase</button><button class="btn ghost" id="fb-down">تنزيل بيانات Firebase الى الجهاز</button>' : ''}
-          ${cfg.backend === 'firebase' ? '<button class="btn red" id="fb-off">الرجوع للوضع المحلي</button>' : ''}
-        </div>
-      </div>`;
-      $('#fb-on').onclick = () => {
-        const conf = parseConfig($('#fbc').value);
-        if (!conf) return toast('صيغة الاعدادات غير صحيحة', 'err');
-        if (!conf.projectId || !conf.apiKey) return toast('يجب ان تحتوي الاعدادات على apiKey و projectId', 'err');
-        DB.setBackendConfig({ backend: 'firebase', config: conf, prefix: $('#fbp').value.trim() });
-        toast('سيتم اعادة التحميل...'); setTimeout(() => location.reload(), 600);
-      };
-      const off = $('#fb-off'); if (off) off.onclick = () => { DB.setBackendConfig({ ...cfg, backend: 'local' }); location.reload(); };
-      const up = $('#fb-up'); if (up) up.onclick = async () => {
-        const ok = await showModal({ title: 'رفع البيانات الى Firebase', message: 'رفع البيانات المحلية الى Firebase؟ يتم رفع السجلات الجديدة او الاحدث فقط؛ السجلات الاحدث في السحابة لا تستبدل.', confirmText: 'رفع الان' });
-        if (!ok) return;
-        up.disabled = true;
-        try { const c = await DB.copy(DB.LocalAdapter, DB.FirebaseAdapter); toast(`تم الرفع: ${c.patients} مريض، ${c.monthlyArchives || 0} أرشيف — تم تجاوز ${c.skippedNewerOnTarget} سجل احدث في السحابة`); }
-        catch (e) { toast(errMsg(e), 'err'); } up.disabled = false;
-      };
-      const down = $('#fb-down'); if (down) down.onclick = async () => {
-        down.disabled = true;
-        try { const c = await DB.copy(DB.FirebaseAdapter, DB.LocalAdapter); toast(`تم التنزيل: ${c.patients} مريض — تم تجاوز ${c.skippedNewerOnTarget} سجل احدث على الجهاز`); }
-        catch (e) { toast(errMsg(e), 'err'); } down.disabled = false;
-      };
+
+        <div class="card" id="fb-connect"></div>
+
+        ${conflicts.length ? `<div class="card"><h2>تعارضات المزامنة (${conflicts.length})</h2>
+          <p class="muted tiny">عندما يعدل جهازان نفس السجل بدون اتصال، تعتمد النسخة الاحدث تلقائياً وتحفظ النسخة الاخرى هنا حتى لا تضيع.</p>
+          <div class="table-wrap"><table class="list"><thead><tr><th>الوقت</th><th>السجل</th><th>نسخة هذا الجهاز</th><th>النسخة المعتمدة</th><th></th></tr></thead><tbody>
+          ${conflicts.map(c => `<tr><td class="num tiny">${fmtTs(toLocalTs(c.at))}</td><td>${esc(c.store)} / ${esc(c.key)}</td>
+            <td class="tiny">${esc((c.mine && (c.mine.PName || '')) + ' ' + plainText(c.mine && c.mine.RTXT).slice(0, 80))}<br><span class="muted">${esc(c.mine && c.mine._updatedAt)}</span></td>
+            <td class="tiny">${esc((c.theirs && (c.theirs.PName || '')) + ' ' + plainText(c.theirs && c.theirs.RTXT).slice(0, 80))}<br><span class="muted">${esc(c.theirs && c.theirs._updatedAt)}</span></td>
+            <td class="actions-cell"><button class="btn small soft" data-keep="${esc(c.id)}">اعتماد نسختي</button><button class="btn small ghost" data-drop="${esc(c.id)}">تجاهل</button></td></tr>`).join('')}
+          </tbody></table></div></div>` : ''}
+
+        <details class="card guide" ${DB.cloud ? '' : 'open'}>
+          <summary><b>خطوات فتح مشروع Firebase (مرة واحدة فقط)</b></summary>
+          <ol>
+            <li>افتح <span class="ltr-inline">console.firebase.google.com</span> بحساب Google الخاص بالمستشفى ← <b>Add project / انشاء مشروع</b> ← اكتب اسماً مثل <span class="ltr-inline">shifaa-reports</span> ← يمكن ايقاف Google Analytics ← <b>Create</b>.</li>
+            <li>من القائمة: <b>Build ← Firestore Database ← Create database</b> ← اختر موقعاً قريباً (مثل <span class="ltr-inline">europe-west3</span> فرانكفورت، او منطقة الشرق الاوسط ان ظهرت) — <b>لا يمكن تغييره لاحقاً</b> ← اختر <b>Production mode</b>.</li>
+            <li><b>Build ← Authentication ← Get started ← Sign-in method</b> ← فعّل <b>Email/Password</b>. ثم من تبويب <b>Users ← Add user</b> انشئ حساب المزامنة، مثل <span class="ltr-inline">reports@shifaa-hospital.iq</span> مع كلمة سر قوية. (هذا الحساب للمزامنة فقط وهو غير حسابات مستخدمي البرنامج).</li>
+            <li>رمز الترس ⚙ <b>Project settings ← General ← Your apps</b> ← اضغط ايقونة الويب <b>&lt;/&gt;</b> ← اكتب اسماً (report-writer) ← <b>Register app</b> (بدون Hosting) ← انسخ كتلة <span class="ltr-inline">firebaseConfig</span>.</li>
+            <li><b>Firestore Database ← Rules</b> ← امسح المحتوى والصق القواعد التي يولدها البرنامج ادناه (بعد كتابة بريد حساب المزامنة) ← <b>Publish</b>. هذه القواعد تمنع اي شخص غير حساب المزامنة من قراءة بيانات المرضى.</li>
+            <li>هنا في البرنامج: الصق <span class="ltr-inline">firebaseConfig</span> واكتب البريد وكلمة السر ← <b>ربط وتفعيل المزامنة</b>. سيتم رفع كل البيانات الموجودة على هذا الجهاز.</li>
+            <li>على كل جهاز آخر: افتح نفس الملف <span class="ltr-inline">report_writing.html</span> ← في شاشة البداية اختر <b>ربط هذا الجهاز بمشروع Firebase موجود</b> ← نفس الاعدادات والبريد ← تنزل البيانات تلقائياً ثم ادخل بحسابك المعتاد.</li>
+          </ol>
+          <div class="alert info"><div><b>عند انقطاع الانترنت:</b> استمر بالعمل بشكل طبيعي (تسجيل، كتابة تقارير، طباعة، بحث، اغلاق…). كل شيء يحفظ على الجهاز فوراً ويظهر في الشريط «غير متصل · N بانتظار الرفع»، ويرفع تلقائياً عند عودة الاتصال.
+            المرضى المسجلون بدون انترنت يأخذون رقماً شهرياً مؤقتاً؛ اذا تكرر رقم بين جهازين يطلب البرنامج اعادة ترقيمه قبل اغلاق الشهر.</div></div>
+          <p class="muted tiny">الخطة المجانية (Spark) تكفي عادة لعيادة واحدة: 50 الف قراءة و 20 الف كتابة يومياً و 1GB تخزين. استمر باخذ نسخ احتياطية دورية.</p>
+        </details>`;
+
+      firebaseConnectForm($('#fb-connect'), () => routes.admin('firebase'));
+      const on = (id, fn) => { const x = $(id); if (x) x.onclick = fn; };
+      on('#fb-sync', async () => { $('#fb-sync').disabled = true; const r = await DB.syncNow(); toast(r.error ? 'تعذرت المزامنة: ' + r.error : 'تمت المزامنة', r.error ? 'err' : 'ok'); routes.admin('firebase'); });
+      on('#fb-upall', async () => { const n = await DB.Sync.queueAll(); toast(`تمت جدولة ${n} سجل للرفع`); await DB.syncNow(); routes.admin('firebase'); });
+      on('#fb-resync', async () => {
+        const ok = await showModal({ title: 'مزامنة كاملة', message: 'سيتم مقارنة كل السجلات بين هذا الجهاز و Firebase من جديد (السجل الاحدث يبقى). قد تستهلك قراءات اكثر.', confirmText: 'ابدأ' });
+        if (!ok) return; await DB.Sync.resetCursors(); await DB.syncNow(); toast('تمت المزامنة الكاملة'); routes.admin('firebase');
+      });
+      on('#fb-off', async () => {
+        const ok = await showModal({ title: 'ايقاف المزامنة', message: 'سيبقى هذا الجهاز يعمل محلياً بكل بياناته الحالية، ولن يرسل او يستقبل تغييرات. يمكن اعادة التفعيل لاحقاً.', confirmText: 'ايقاف', danger: true });
+        if (!ok) return; await DB.disableFirebase(); toast('تم ايقاف المزامنة'); routes.admin('firebase');
+      });
+      $$('[data-keep]', el).forEach(b => { b.onclick = async () => {
+        const c = await DB.get('syncConflicts', b.dataset.keep);
+        const cur = await DB.get(c.store, c.store === 'patients' ? Number(c.key) : c.key);
+        await DB.put(c.store, { ...c.mine, _rev: cur ? cur._rev : c.mine._rev });
+        await DB.del('syncConflicts', c.id);
+        await Acct.log({ user: S.user.UserName, action: 'Sync conflict', recordId: c.key, description: 'اعتماد نسخة هذا الجهاز يدوياً' });
+        toast('تم اعتماد نسختك وسترفع'); routes.admin('firebase');
+      }; });
+      $$('[data-drop]', el).forEach(b => { b.onclick = async () => { await DB.del('syncConflicts', b.dataset.drop); routes.admin('firebase'); }; });
     },
 
     async backup(el) {
@@ -2907,6 +2998,58 @@
     };
     box.scrollIntoView({ behavior: 'smooth' });
   }
+
+  const rulesFor = email => `rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // only the clinic's sync account can read or write
+    match /{document=**} {
+      allow read, write: if request.auth != null
+        && request.auth.token.email == '${(email || 'reports@example.com').trim().toLowerCase()}';
+    }
+  }
+}`;
+  /** Firebase connection form (admin page and first-run "join" screen) */
+  function firebaseConnectForm(box, onDone, { compact = false } = {}) {
+    const cfg = DB.getBackendConfig();
+    box.innerHTML = `
+      ${compact ? '' : `<h2>${DB.cloud ? 'تعديل الربط / اعادة تسجيل الدخول' : 'ربط وتفعيل المزامنة'}</h2>`}
+      <div class="field"><label>firebaseConfig (انسخه من Project settings)</label>
+        <textarea id="fbc" class="code" rows="${compact ? 5 : 7}" placeholder='const firebaseConfig = { apiKey: "...", authDomain: "...", projectId: "...", appId: "..." };'>${cfg.config ? esc(JSON.stringify(cfg.config, null, 2)) : ''}</textarea></div>
+      <div class="grid" style="margin-top:8px">
+        <div class="field"><label>بريد حساب المزامنة</label><input id="fbe" class="ltr" type="email" autocomplete="username" value="${esc(cfg.email || '')}" placeholder="reports@..."></div>
+        <div class="field"><label>كلمة السر (لا تحفظ في البرنامج)</label><input id="fbw" class="ltr" type="password" autocomplete="current-password"></div>
+        ${compact ? '' : `<div class="field"><label>بادئة المجموعات (اختياري، لعدة عيادات في مشروع واحد)</label><input id="fbp" class="ltr" value="${esc(cfg.prefix || '')}" placeholder="clinic1_"></div>`}
+      </div>
+      ${compact ? '' : `<details style="margin-top:8px"><summary class="tiny">قواعد الحماية (Firestore Rules) لهذا البريد — انسخها الى Firebase</summary>
+        <textarea id="fbrules" class="code" rows="10" readonly></textarea><button type="button" class="btn small ghost" id="fbcopy">نسخ القواعد</button></details>`}
+      <div class="actions"><button class="btn" id="fb-go">${DB.cloud ? 'حفظ وتسجيل الدخول' : 'ربط وتفعيل المزامنة'}</button><span id="fb-msg" class="tiny"></span></div>`;
+    const rules = () => { const r = $('#fbrules', box); if (r) r.value = rulesFor($('#fbe', box).value); };
+    $('#fbe', box).oninput = rules; rules();
+    const cp = $('#fbcopy', box); if (cp) cp.onclick = async () => { try { await navigator.clipboard.writeText($('#fbrules', box).value); toast('تم نسخ القواعد'); } catch (e) { $('#fbrules', box).select(); } };
+    $('#fb-go', box).onclick = async () => {
+      const conf = parseConfig($('#fbc', box).value);
+      if (!conf || !conf.projectId || !conf.apiKey) return toast('الصق firebaseConfig كاملاً (يحتوي apiKey و projectId)', 'err');
+      const email = $('#fbe', box).value.trim(), password = $('#fbw', box).value;
+      if (!email || !password) return toast('اكتب بريد وكلمة سر حساب المزامنة', 'err');
+      if (!navigator.onLine) return toast('الربط لاول مرة يحتاج انترنت. بعد ذلك يعمل البرنامج بدونه.', 'err');
+      const btn = $('#fb-go', box); btn.disabled = true; $('#fb-msg', box).textContent = 'جاري الاتصال…';
+      const st = await DB.enableFirebase({ config: conf, prefix: $('#fbp', box) ? $('#fbp', box).value.trim() : (cfg.prefix || ''), email, authMode: 'email' }, { email, password });
+      btn.disabled = false;
+      if (st.connected) { toast(`تم الربط بـ Firebase (${conf.projectId}) والمزامنة تعمل`); if (S.user) Acct.log({ user: S.user.UserName, action: 'Sync enabled', description: `Firebase ${conf.projectId} — ${email}` }).catch(() => {}); }
+      else { $('#fb-msg', box).textContent = ''; toast('تعذر الربط: ' + friendlyFbError(st.error), 'err'); }
+      onDone && onDone(st);
+    };
+  }
+  const friendlyFbError = msg => {
+    const m = String(msg || '');
+    if (/wrong-password|invalid-credential|invalid-login/i.test(m)) return 'البريد او كلمة السر غير صحيحة';
+    if (/user-not-found/i.test(m)) return 'الحساب غير موجود — انشئه في Authentication ← Users';
+    if (/operation-not-allowed/i.test(m)) return 'فعّل Email/Password في Authentication ← Sign-in method';
+    if (/permission|insufficient/i.test(m)) return 'قواعد Firestore ترفض هذا الحساب — انشر القواعد الصحيحة';
+    if (/api-key|invalid-api/i.test(m)) return 'firebaseConfig غير صحيح';
+    return m;
+  };
 
   function parseConfig(text) {
     const body = (text.match(/\{[\s\S]*\}/) || [''])[0];

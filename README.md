@@ -10,7 +10,7 @@ This is the radiology reporting and patient accounting system for Al-Shifa Priva
 |---|---|
 | Roles | **Admin**: everything. **Member (مستخدم)**: only register patients (and print the receipt), write/print reports (today's list), search old reports (including report text), and change their own password. Members can't open the patient list, edit patient data, see accounting, the archive or admin tools — blocked in the menu, the links and the router |
 | Patients | Registration with automatic pricing, validation, duplicate-patient warning, and a monthly number (restarts at 1 every month) next to the permanent PID |
-| Report editor | Three-panel workspace (patient, editor, assistant/A4 preview), fonts and sizes, colours, highlighter, bold/italic/underline/strikethrough, superscript/subscript, paragraph styles (headings, highlighted note), line spacing, UPPER/lower/Title case, alignment, indent, lists, per-paragraph RTL/LTR, insert menu (tables with add/delete row and column, divider, page break, date/time, measurement, report section headings such as FINDINGS / IMPRESSION), special symbols (° ± × µ ≤ ≥ → …), editor zoom, clear all, undo/redo, find and replace, clean paste, word/character/paragraph counts, autosave, full-screen mode, keyboard shortcuts (Ctrl+S/P/F/H/Y, Ctrl+. opens the correction menu) |
+| Report editor | Three-panel workspace (each side panel can be hidden, or both with "⇔ توسيع مساحة الكتابة"; the editor fills the screen height); highlighter with 6 preset colours plus any custom colour, (patient, editor, assistant/A4 preview), fonts and sizes, colours, highlighter, bold/italic/underline/strikethrough, superscript/subscript, paragraph styles (headings, highlighted note), line spacing, UPPER/lower/Title case, alignment, indent, lists, per-paragraph RTL/LTR, insert menu (tables with add/delete row and column, divider, page break, date/time, measurement, report section headings such as FINDINGS / IMPRESSION), special symbols (° ± × µ ≤ ≥ → …), editor zoom, clear all, undo/redo, find and replace, clean paste, word/character/paragraph counts, autosave, full-screen mode, keyboard shortcuts (Ctrl+S/P/F/H/Y, Ctrl+. opens the correction menu) |
 | Writing assistant | Offline medical spell-checking with red/orange/dotted underlines and a right-click correction menu. Also checks spacing and punctuation, repeated words and sentences, empty sections, `**` placeholders, unfinished sentences, short reports, inconsistent terminology and possibly contradictory statements. Nothing is changed without a click, and there is a final review before printing |
 | Medical dictionary | Bundled SCOWL English list (73k words), a radiology lexicon (~1,400 terms) and known misspellings. Learns from saved reports and from accepted corrections. Learned words wait for admin approval and frequency alone never approves a word. Admins can search, add, edit, delete, approve and reject entries, import/export, see the most frequent words, view correction history, review personal dictionaries, re-learn and reset |
 | Accounting | Daily, monthly and annual summaries, plus comparison of two months. Breakdowns by exam, contrast, operator and doctor. Printable statements and CSV export. Amounts are **billed** amounts; payments received are recorded only if you turn on "تسجيل المبالغ المستلمة" |
@@ -18,10 +18,10 @@ This is the radiology reporting and patient accounting system for Al-Shifa Priva
 | Audit & backups | Activity log (month opened/closed/reopened, snapshots, financial corrections, record edits, exports and restores). Backup history inside the browser that skips identical backups. Import shows a preview and validates the file; merging keeps the newer record; full replace takes an automatic backup first |
 | Firebase | Every store syncs. Monthly numbers are allocated in a Firestore transaction. Saves check record revisions so a stale copy can't overwrite a newer one. Uploads and downloads skip records that are newer on the target. A badge shows connected / offline / syncing |
 
-## Database (IndexedDB `report-writer`, version 2)
+## Database (IndexedDB `report-writer`, version 3)
 
 The upgrade from v1 only **adds** stores, so existing records are never cleared:
-`monthlyArchives, accountingPeriods, sequenceCounters, activityLog, dictionaryWords, dictionaryCorrections, medicalTerms, userDictionary, learningStatistics, reportQualityHistory, backups (local only)`.
+`monthlyArchives, accountingPeriods, sequenceCounters, activityLog, dictionaryWords, dictionaryCorrections, medicalTerms, userDictionary, learningStatistics, reportQualityHistory, backups` (v2) and `outbox, syncState, syncConflicts` (v3, for sync). `backups`, `learningStatistics` and the sync stores stay on the device.
 
 On first start with old data, the migration:
 1. takes a pinned recovery backup (shown under ادوات النظام ← النسخ الاحتياطي)
@@ -52,6 +52,9 @@ Unit tests:
 node tests/spell.test.js
 ```
 ```bash
+node tests/sync.test.js
+```
+```bash
 node tests/accounting.test.js
 ```
 
@@ -65,20 +68,34 @@ Convert the original Access database to an importable backup:
 python3 tools/accdb_to_json.py ReportWriting.accdb backup.json
 ```
 
-## Firebase setup
+## Firebase: multi-device sync with full offline work
 
-1. Create a Firebase project and enable Firestore and Anonymous sign-in.
-2. Publish `firebase/firestore.rules`.
-3. In the app, go to ادوات النظام ← Firebase and paste the web app's `firebaseConfig`.
-4. Upload the local data once.
+Sync is **local-first**. Each computer always works on its own database (IndexedDB), with or without internet. Every change is saved locally together with an *outbox* entry, in the same transaction. When internet is available the app:
+1. uploads the outbox
+2. downloads changes made on other devices (server-timestamp cursor), including deletions (tombstones in `_deleted`)
+3. resolves edits made on two devices by keeping the newer one. The other version is saved in **ادوات النظام ← Firebase ← تعارضات المزامنة**, where it can be restored, so nothing is lost silently.
+
+Monthly numbers are allocated in a Firestore transaction when online. A patient registered during an outage gets a provisional number and a unique 15-digit provisional PID; duplicates are flagged before the month can be closed. The status badge shows `Firebase ✓ متزامن`, `جاري المزامنة`, or `غير متصل · N بانتظار الرفع`.
+
+### خطوات فتح المشروع (مرة واحدة)
+1. افتح console.firebase.google.com ← **Add project** ← اسم مثل `shifaa-reports` ← (يمكن ايقاف Analytics) ← Create.
+2. **Build ← Firestore Database ← Create database** ← اختر موقعاً قريباً (لا يتغير لاحقاً) ← Production mode.
+3. **Build ← Authentication ← Sign-in method** ← فعّل **Email/Password** ← تبويب **Users ← Add user**: حساب المزامنة (مثل `reports@...`) مع كلمة سر قوية.
+4. ⚙ **Project settings ← Your apps ← Web `</>`** ← Register app ← انسخ `firebaseConfig`.
+5. **Firestore ← Rules** ← الصق القواعد التي يولدها البرنامج (او `firebase/firestore.rules` بعد وضع بريدك) ← Publish.
+6. في البرنامج: **ادوات النظام ← Firebase** ← الصق الاعدادات + البريد + كلمة السر ← **ربط وتفعيل المزامنة**.
+7. على كل جهاز آخر: افتح `report_writing.html` ← **ربط هذا الجهاز بمشروع Firebase موجود** ← تنزل البيانات ← ادخل بحسابك المعتاد.
+
+The sync password is never stored by the app; Firebase keeps the signed-in session on the device. The free Spark plan (50k reads, 20k writes per day, 1 GB) is normally enough for one clinic. Per-device data (backups, learning statistics, the outbox) is never uploaded.
 
 ## Known limitations
 
-- **Firebase:** guaranteed-unique numbering needs a connection. A patient registered **offline in Firebase mode** gets a unique provisional PID and a provisional monthly number. If two devices took the same number, pre-close checks block closing until the admin re-numbers the provisional records (one click). In local mode numbering is always atomic.
+- **Firebase numbering:** guaranteed-unique numbering needs a connection. A patient registered **offline in Firebase mode** gets a provisional monthly number. If two devices took the same number, pre-close checks block closing until the admin re-numbers the provisional records (one click). In local mode numbering is always atomic.
+- **Firebase conflicts:** "newer wins" uses each device's clock, so keep device clocks correct.
 - **Arabic spelling:** there is no full Arabic dictionary. Arabic words are only flagged when a differently-spelled variant (ة/ه, ى/ي, hamza forms) exists in the approved vocabulary; other Arabic words are never marked wrong.
 - **Inline underlines** use the CSS Custom Highlight API (Chrome/Edge 105+, Safari 17.2+, Firefox 140+). Older browsers still get the full assistant list, just without underlines. The English word list needs `DecompressionStream` (all current browsers); without it, only the medical lexicon is used.
 - **Page numbers** on the printed report use CSS `@page` margin boxes (Chrome/Edge 131+).
 - **Contradiction detection** is a simple rule ("no X" and an affirmative "X" in the same report). It is a prompt to review, never a diagnosis.
-- **Firebase sync** is implemented, but it has not been tested against a live Firebase project.
+- **Firebase testing:** the sync engine is tested in Node with two simulated devices (`tests/sync.test.js`) and in the browser against an in-page fake Firestore. It has not yet been run against a live Firebase project. The first connection on each device needs internet to load the Firebase library and sign in.
 
 Word list: SCOWL (Spell Checker Oriented Word Lists), Copyright 2000-2011 Kevin Atkinson — permission to use, copy, modify, distribute and sell is granted provided the copyright and permission notice appear in supporting documentation.

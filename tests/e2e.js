@@ -9,6 +9,32 @@ const OUT = process.env.E2E_OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'rw-e2e
 const APP = path.join(OUT, 'report_writing.html');
 const URL = 'file://' + APP;
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
+const FAKE_REMOTE = `
+window.__cloud = { data: {}, srv: 0, down: false, writes: 0 };
+window.RW_REMOTE_FACTORY = ({ keys, conflictChecked }) => {
+  const cloud = window.__cloud;
+  const net = () => { if (cloud.down) throw Object.assign(new Error('offline'), { code: 'unavailable' }); };
+  const col = s => (cloud.data[s] = cloud.data[s] || new Map());
+  const stamp = r => { cloud.writes++; return { ...JSON.parse(JSON.stringify(r)), _srv: ++cloud.srv }; };
+  return {
+    open: async (cfg, cred) => { net(); if (cred && cred.password !== 'sync-pass') throw new Error('auth/wrong-password'); },
+    user: () => 'reports@clinic.test', signOut: async () => {},
+    batchable: s => !conflictChecked.has(s) && s !== 'sequenceCounters',
+    all: async s => { net(); return [...col(s).values()]; },
+    since: async (s, ms) => { net(); return [...col(s).values()].filter(x => (x._srv || 0) > ms); },
+    tombstones: async ms => { net(); return [...col('_deleted').values()].filter(x => x._srv > ms); },
+    findByRegId: async id => { net(); return [...col('patients').values()].find(x => x.RegID === id) || null; },
+    put: async (s, rec) => { net(); const k = String(rec[keys[s]]); const cur = col(s).get(k);
+      if (s === 'sequenceCounters') { const last = Math.max((cur && cur.Last) || 0, rec.Last || 0); col(s).set(k, stamp({ ...rec, Last: last })); return { ok: true }; }
+      if (cur && (cur._updatedAt || '') > (rec._updatedAt || '')) return { conflict: true, remote: cur };
+      col(s).set(k, stamp(rec)); return { ok: true }; },
+    putMany: async (s, recs) => { net(); recs.forEach(r => col(s).set(String(r[keys[s]]), stamp(r))); },
+    del: async (s, key, at) => { net(); col(s).delete(String(key)); col('_deleted').set(s + '__' + key, stamp({ store: s, key: String(key), _updatedAt: at })); },
+    allocate: async (key, build) => { net(); const c = col('sequenceCounters').get(key); let n = ((c && c.Last) || 0) + 1;
+      for (;; n++) { const rec = build(n); if (col('patients').has(String(rec.PID))) continue; col('patients').set(String(rec.PID), stamp(rec));
+        col('sequenceCounters').set(key, stamp({ PeriodKey: key, Last: n, _updatedAt: new Date().toISOString() })); return rec; } },
+  };
+};`;
 let pass = 0, fail = 0; const errors = [];
 const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else { fail++; console.log('  ✗', n, info === undefined ? '' : JSON.stringify(info).slice(0, 300)); } };
 
@@ -41,6 +67,7 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   // 2) replace the file with the upgraded build and open it
   fs.copyFileSync(path.join(ROOT, 'report_writing.html'), APP);
   const p = await ctx.newPage();
+  await p.addInitScript(FAKE_REMOTE);
   p.on('pageerror', e => errors.push('pageerror: ' + e.message));
   p.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
   await p.addInitScript(() => { window.print = () => { window.__printed = (window.__printed || 0) + 1; }; });
@@ -55,7 +82,7 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
     pts: await DB.all('patients'), users: (await DB.all('users')).length, tpl: (await DB.get('settings', 'templates')).value,
     mig: (await DB.get('settings', 'migrationLog')).value, backups: (await DB.all('backups')).length,
   }));
-  check('IndexedDB upgraded to v2', st.ver === 2, st.ver);
+  check('IndexedDB upgraded (v1 → v3, additive)', st.ver === 3, st.ver);
   check('all 3 legacy patients present', st.pts.length === 3);
   check('legacy PIDs unchanged + monthly number from PID', st.pts.map(x => `${x.PID}:${x.MonthlyNumber}:${x.PeriodKey}`).sort().join() === '2511005:5:2025-11,2511006:6:2025-11,2511007:7:2025-11', st.pts.map(x => [x.PID, x.MonthlyNumber, x.PeriodKey]));
   check('users and password still work (logged in)', st.users === 2);
@@ -252,6 +279,73 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   await p.emulateMedia({ media: 'screen' });
   check('A4 report PDF generated', fs.statSync(path.join(OUT, 'H-report.pdf')).size > 20000);
 
+  console.log('Highlight colour + larger workspace');
+  await p.goto(URL + '#write/2511007'); await p.waitForSelector('#ed');
+  const selFirst = () => p.evaluate(() => { const ed = document.querySelector('#ed'); const w = [...ed.querySelectorAll('div')].find(d => d.textContent.includes('Normal study')); const r = document.createRange(); r.selectNodeContents(w); const s = getSelection(); s.removeAllRanges(); s.addRange(r); ed.dispatchEvent(new Event('mouseup')); });
+  await selFirst();
+  await p.evaluate(() => { const i = document.querySelector('#hlcolor'); i.value = '#ff8a80'; i.dispatchEvent(new Event('input')); i.dispatchEvent(new Event('change')); });
+  await p.waitForTimeout(150);
+  const hlHtml = await p.innerHTML('#ed');
+  check('custom highlight colour applied to selection', /background-color:\s*rgb\(255, 138, 128\)|#ff8a80/i.test(hlHtml), hlHtml.slice(0, 200));
+  check('custom colour remembered for the "last colour" button', (await p.evaluate(() => localStorage.getItem('rw.hlColor'))) === '#ff8a80');
+  await p.click('#ed'); await selFirst(); await p.click('button[data-c="hiliteColor"][data-v="#b3e5fc"]');
+  check('preset highlight colours (blue)', /179, 229, 252|b3e5fc/i.test(await p.innerHTML('#ed')));
+  const w0 = await p.evaluate(() => document.querySelector('#ed').getBoundingClientRect().width);
+  await p.click('#tg-wide'); await p.waitForTimeout(200);
+  const w1 = await p.evaluate(() => document.querySelector('#ed').getBoundingClientRect().width);
+  check(`"widen writing area" makes the editor much wider (${Math.round(w0)} → ${Math.round(w1)} px)`, w1 > w0 * 1.5 && !(await p.isVisible('.ws-info')) && !(await p.isVisible('.ws-side')));
+  const h = await p.evaluate(() => document.querySelector('#ed').getBoundingClientRect().height);
+  check(`editor fills the screen height (${Math.round(h)} px of 900)`, h >= 600);
+  await p.screenshot({ path: path.join(OUT, 'B-editor-wide.png') });
+  await p.reload(); await p.waitForSelector('#ed');
+  check('wide layout remembered after reopening', !(await p.isVisible('.ws-info')));
+  await p.click('#tg-wide'); await p.waitForTimeout(150);
+  check('panels can be shown again', await p.isVisible('.ws-info') && await p.isVisible('.ws-side'));
+  await p.click('#ed'); await p.keyboard.press('Control+s'); await p.waitForTimeout(500);
+
+  console.log('Firebase (local-first) + full offline work');
+  await p.goto(URL + '#admin/firebase'); await p.waitForSelector('#fb-go');
+  check('setup guide with Firebase steps shown', (await p.textContent('.guide')).includes('console.firebase.google.com'));
+  await p.fill('#fbc', 'const firebaseConfig = { apiKey: "AIza-test", authDomain: "demo.firebaseapp.com", projectId: "shifaa-demo", appId: "1:2:web:3" };');
+  await p.fill('#fbe', 'reports@clinic.test');
+  check('Firestore rules generated for the sync e-mail', (await p.inputValue('#fbrules')).includes("request.auth.token.email == 'reports@clinic.test'"));
+  await p.fill('#fbw', 'wrong'); await p.click('#fb-go'); await p.waitForTimeout(500);
+  check('wrong sync password rejected with a clear message', /غير صحيحة/.test(await p.textContent('#toast')));
+  await p.fill('#fbw', 'sync-pass'); await p.click('#fb-go');
+  await p.waitForFunction(() => /متزامن/.test(document.querySelector('#backend-badge').textContent), null, { timeout: 15000 });
+  const up = await p.evaluate(() => ({ pts: window.__cloud.data.patients ? window.__cloud.data.patients.size : 0, local: 0 }));
+  const localPts = await p.evaluate(async () => (await DB.all('patients')).length);
+  check(`first connection uploads all local patients (${up.pts}/${localPts})`, up.pts === localPts && localPts > 0);
+  check('password is not stored on the device', !(await p.evaluate(() => JSON.stringify(localStorage))).includes('sync-pass'));
+  // --- outage ---
+  await ctx.setOffline(true); await p.evaluate(() => { window.__cloud.down = true; });
+  await p.waitForTimeout(300);
+  await register('مريض اثناء الانقطاع', '2027-01-06');
+  const outP = await p.evaluate(async () => (await DB.all('patients')).find(x => x.PName === 'مريض اثناء الانقطاع'));
+  check('offline in Firebase mode: registration works with a provisional number', outP && outP.SeqProvisional === true && outP.MonthlyNumber >= 1);
+  await p.goto(URL + '#write/' + outP.PID); await p.waitForSelector('#ed');
+  await p.click('#ed'); await p.keyboard.type('Report written during the internet outage. Normal appearance of the scanned region.');
+  await p.keyboard.press('Control+s'); await p.waitForTimeout(600);
+  const badge = await p.textContent('#backend-badge');
+  check(`badge shows offline + queued changes ("${badge.trim()}")`, /غير متصل/.test(badge) && /\d/.test(badge));
+  check('nothing reached the cloud while offline', !(await p.evaluate(pid => window.__cloud.data.patients.has(String(pid)), outP.PID)));
+  await p.goto(URL + '#search'); await p.waitForSelector('#q'); await p.fill('#q', 'الانقطاع'); await p.waitForTimeout(300);
+  check('search works offline', (await p.$$('#res tbody tr')).length === 1);
+  // --- internet back ---
+  await p.evaluate(() => { window.__cloud.down = false; }); await ctx.setOffline(false);
+  await p.waitForFunction(() => /متزامن/.test(document.querySelector('#backend-badge').textContent), null, { timeout: 20000 });
+  const cloudRec = await p.evaluate(pid => window.__cloud.data.patients.get(String(pid)), outP.PID);
+  check('when internet returns the offline patient + report upload automatically', cloudRec && /internet outage/.test(cloudRec.RTXT) && cloudRec.State === 'Completed');
+  check('outbox empty after reconnect', (await p.evaluate(async () => (await DB.all('outbox')).length)) === 0);
+  // --- change made on "another device" arrives here ---
+  await p.evaluate(pid => { const c = window.__cloud; const r = { ...c.data.patients.get(String(pid)), Notess: 'من جهاز آخر', _updatedAt: new Date(Date.now() + 5000).toISOString(), _srv: ++c.srv }; c.data.patients.set(String(pid), r); }, outP.PID);
+  await p.evaluate(() => DB.syncNow());
+  check("another device's change is pulled into this device", (await p.evaluate(async pid => (await DB.get('patients', pid)).Notess, outP.PID)) === 'من جهاز آخر');
+  await p.goto(URL + '#admin/firebase'); await p.waitForSelector('#fb-off');
+  await p.screenshot({ path: path.join(OUT, 'F-firebase-page.png'), fullPage: true });
+  await p.click('#fb-off'); await p.click('[data-m="ok"]'); await p.waitForTimeout(300);
+  check('sync can be switched off (device keeps working locally)', (await p.textContent('#backend-badge')).includes('محلي'));
+
   console.log('Member permissions');
   await p.click('[data-action="logout"]'); await p.waitForSelector('select[name=u]');
   await p.evaluate(async h => { const u = await DB.get('users', 'member'); u.PassHash = h; await DB.put('users', u); }, sha('rw::member::m1'));
@@ -276,7 +370,7 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   await p.check('#in-rtxt'); await p.fill('#q', 'trichilemmal'); await p.waitForTimeout(400);
   check('member can search old reports by report text', (await p.$$('#res tbody tr')).length >= 1 && await p.isVisible('#res a[href^="#write/"]') && !(await p.isVisible('#res a[href^="#edit/"]')));
 
-  const relevant = errors.filter(e => !/favicon|ERR_FILE_NOT_FOUND|net::ERR_INTERNET_DISCONNECTED/.test(e));
+  const relevant = errors.filter(e => !/favicon|ERR_FILE_NOT_FOUND|net::ERR_INTERNET_DISCONNECTED|ERR_NAME_NOT_RESOLVED/.test(e));
   check('no JavaScript errors during the run', relevant.length === 0, relevant);
   await browser.close();
   console.log(`\n${pass} passed, ${fail} failed — screenshots in ${OUT}`);

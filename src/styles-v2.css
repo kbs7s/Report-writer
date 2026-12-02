@@ -219,3 +219,22 @@ body.writing-focus .editor { min-height: calc(100vh - 230px); }
 .doc .rtxt .pb { break-after: page; page-break-after: always; height: 0; border: 0; }
 .sheet .doc .rtxt .pb { border-top: 1px dashed #bbb; margin: 8px 0; }
 .editor-shell > .toolbar { border-radius: var(--radius) var(--radius) 0 0; }
+
+/* ==================== Larger writing workspace ==================== */
+.ws3 .editor { min-height: calc(100vh - 270px); font-size: inherit; }
+body.writing-focus .ws3 .editor { min-height: calc(100vh - 190px); }
+.ws3 .ws-info { padding: 10px; }
+.ws-toggle.off { opacity: .55; text-decoration: line-through; }
+@media (min-width: 1101px) {
+  .ws3 { grid-template-columns: 200px minmax(0, 1fr) 6px var(--side-w, 400px); }
+  .ws3.no-info { grid-template-columns: minmax(0, 1fr) 6px var(--side-w, 400px); }
+  .ws3.no-side { grid-template-columns: 200px minmax(0, 1fr); }
+  .ws3.no-info.no-side { grid-template-columns: minmax(0, 1fr); }
+  .ws3.no-info > .ws-info, .ws3.no-side > .ws-side, .ws3.no-side > .ws-resizer { display: none; }
+  .ws3.no-info.no-side .editor { padding: 26px 48px; }
+}
+@media (max-width: 1100px) { .ws-toggle, #tg-wide { display: none; } .ws3 .editor { min-height: calc(100vh - 330px); } }
+.toolbar .tb-label { font-size: 15px; padding: 0 2px 0 4px; }
+.hl-pick { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-2); cursor: pointer; border: 1px dashed var(--border-strong); border-radius: 6px; padding: 1px 6px 1px 2px; height: 30px; }
+.hl-pick input[type=color] { width: 24px; height: 24px; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.toolbar .swatch.hl-last { border-style: dashed !important; }

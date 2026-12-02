@@ -13,21 +13,23 @@ const Store = {
  *            dictionaryWords, dictionaryCorrections, medicalTerms, userDictionary, learningStatistics,
  *            reportQualityHistory
  * v3 adds:   outbox, syncState, syncConflicts  (local-first Firebase sync, see sync.js)
+ * v4 adds:   attachments (report photos, synced), localFiles (device-only: chosen PDF folder handle)
  * Every write is stamped with _rev/_updatedAt/_device; with Firebase enabled the change and its outbox
  * entry are written in the same IndexedDB transaction, so nothing done offline can be lost.
  */
 (function () {
   'use strict';
-  const DB_VERSION = 3;
+  const DB_VERSION = 4;
   const STORES = {
     patients: 'PID', users: 'UserName', audit: 'id', settings: 'key',
     monthlyArchives: 'ArchiveID', accountingPeriods: 'PeriodKey', sequenceCounters: 'PeriodKey', activityLog: 'id',
     dictionaryWords: 'WordID', dictionaryCorrections: 'CorrectionID', medicalTerms: 'TermID', userDictionary: 'id',
     learningStatistics: 'key', reportQualityHistory: 'id', backups: 'id',
     outbox: 'id', syncState: 'key', syncConflicts: 'id',
+    attachments: 'id', localFiles: 'key',
   };
   // never sent to Firebase: backups (full copies), sync bookkeeping, per-device learning statistics
-  const LOCAL_ONLY = new Set(['backups', 'outbox', 'syncState', 'syncConflicts', 'learningStatistics']);
+  const LOCAL_ONLY = new Set(['backups', 'outbox', 'syncState', 'syncConflicts', 'learningStatistics', 'localFiles']);
   const CONFLICT_CHECKED = new Set(['patients', 'accountingPeriods', 'monthlyArchives']);
   const DB_NAME = 'report-writer';
   const CFG_KEY = 'rw.backend';
@@ -74,6 +76,8 @@ const Store = {
     },
     all(store) { return this._run(store, 'readonly', (tx, box) => { const r = tx.objectStore(store).getAll(); r.onsuccess = () => { box.v = r.result; }; }); },
     get(store, id) { return this._run(store, 'readonly', (tx, box) => { const r = tx.objectStore(store).get(id); r.onsuccess = () => { box.v = r.result; }; }); },
+    /** all records whose string key starts with prefix (e.g. photos of one report: "PID-") */
+    byPrefix(store, prefix) { return this._run(store, 'readonly', (tx, box) => { const r = tx.objectStore(store).getAll(IDBKeyRange.bound(prefix, prefix + '\uffff')); r.onsuccess = () => { box.v = r.result; }; }); },
     putRaw(store, obj) { return this._run(store, 'readwrite', tx => { tx.objectStore(store).put(obj); }); },
     delRaw(store, id) { return this._run(store, 'readwrite', tx => { tx.objectStore(store).delete(id); }); },
     /** put with optional optimistic revision check and optional outbox entry — atomically */
@@ -196,6 +200,7 @@ const Store = {
     _q(s) { return !!(this.Sync && this.Sync.enabled && !LOCAL_ONLY.has(s)); },
     all(s) { return LocalAdapter.all(s); },
     get(s, id) { return LocalAdapter.get(s, id); },
+    byPrefix(s, prefix) { return LocalAdapter.byPrefix(s, prefix); },
     /** put stamps a new revision; for patients/periods/archives it fails with code 'conflict'
         if someone saved a newer revision since this record was loaded. */
     async put(s, o) {

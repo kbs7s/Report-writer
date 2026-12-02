@@ -91,6 +91,8 @@
     };
 
     /** Validate an edit of an existing patient (never allocates a new number). Returns list of changed fields. */
+    // fields of the medical report itself (allowed in a closed month when settings permit)
+    const REPORT_FIELDS = ['RTXT', 'State', 'PRINTDATE', 'PRINTTIME', 'SignatureImg', 'SignerName', 'SignerTitle', 'SignedBy', 'SignedAt', 'ReportBy', 'PdfSavedAt', 'SentAt'];
     const FIN_FIELDS = ['PRICE', 'PAID', 'TestType', 'Contrast', 'DT', 'Testeer', 'Dname'];
     A.checkEdit = async function (oldRec, newRec, { reportOnly = false } = {}) {
       const key = oldRec.PeriodKey || periodKeyOf(oldRec.DT);
@@ -100,7 +102,7 @@
       const changed = Object.keys({ ...oldRec, ...newRec }).filter(k => !k.startsWith('_') && !['UpdatedAt', 'UpdatedBy'].includes(k) && JSON.stringify(oldRec[k]) !== JSON.stringify(newRec[k]));
       if (period && period.Status === 'Closed') {
         const s = settings();
-        const allowed = reportOnly && s.allowReportsInClosedPeriod !== false && changed.every(k => ['RTXT', 'State', 'PRINTDATE', 'PRINTTIME'].includes(k));
+        const allowed = reportOnly && s.allowReportsInClosedPeriod !== false && changed.every(k => REPORT_FIELDS.includes(k));
         if (!allowed) throw new Error(`سجل هذا المريض ضمن شهر مغلق (${periodName(key)}) وهو للقراءة فقط. يجب اعادة فتح الشهر من قبل المدير لتعديله.`);
       }
       return { changed, financial: changed.filter(k => FIN_FIELDS.includes(k)), period };
@@ -108,7 +110,7 @@
     A.logEdit = async function (oldRec, newRec, user, info) {
       if (!info.changed.length) return;
       const key = oldRec.PeriodKey || periodKeyOf(oldRec.DT);
-      const onlyReport = info.changed.every(k => ['RTXT', 'State', 'PRINTDATE', 'PRINTTIME'].includes(k));
+      const onlyReport = info.changed.every(k => REPORT_FIELDS.includes(k));
       if (onlyReport && !(info.period && info.period.Status === 'Closed')) return; // routine report saves are not audit noise
       await A.log({ user, action: onlyReport ? 'Report changed in closed period' : 'Patient record changed', period: key, recordId: oldRec.PID, description: `الحقول: ${info.changed.join(', ')}` });
       if (info.financial.length && info.period && (info.period.Status === 'Reopened' || info.period.ArchiveID)) {

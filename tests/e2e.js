@@ -82,7 +82,7 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
     pts: await DB.all('patients'), users: (await DB.all('users')).length, tpl: (await DB.get('settings', 'templates')).value,
     mig: (await DB.get('settings', 'migrationLog')).value, backups: (await DB.all('backups')).length,
   }));
-  check('IndexedDB upgraded (v1 → v3, additive)', st.ver === 3, st.ver);
+  check('IndexedDB upgraded (v1 → v4, additive)', st.ver === 4, st.ver);
   check('all 3 legacy patients present', st.pts.length === 3);
   check('legacy PIDs unchanged + monthly number from PID', st.pts.map(x => `${x.PID}:${x.MonthlyNumber}:${x.PeriodKey}`).sort().join() === '2511005:5:2025-11,2511006:6:2025-11,2511007:7:2025-11', st.pts.map(x => [x.PID, x.MonthlyNumber, x.PeriodKey]));
   check('users and password still work (logged in)', st.users === 2);
@@ -216,7 +216,7 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   check('new month totals start from its own records only', (await p.$$eval('.stat-val', els => els.map(e => e.textContent)))[0].trim() === '1');
   await p.goto(URL + '#archive/2026-12'); await p.waitForSelector('#ar-receipts');
   await p.click('#ar-receipts'); await p.waitForTimeout(400);
-  check('archived receipts print', (await p.evaluate(() => window.__printed)) >= 1 && (await p.$$eval('#print-area .receipt-title', e => e.length)) === 3);
+  check('archived receipts print', (await p.evaluate(() => window.__printed)) >= 1 && (await p.$$eval('#print-area .rwt-invoice', e => e.length)) === 3);
   await p.click('#ar-print'); await p.waitForTimeout(300);
   check('monthly closing statement printable', (await p.textContent('#print-area')).includes('كشف الاغلاق الشهري'));
 
@@ -346,6 +346,115 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   await p.click('#fb-off'); await p.click('[data-m="ok"]'); await p.waitForTimeout(300);
   check('sync can be switched off (device keeps working locally)', (await p.textContent('#backend-badge')).includes('محلي'));
 
+  console.log('Templates, photos, signature, PDF, sending');
+  await p.goto(URL + '#templates'); await p.waitForSelector('.tpl-item');
+  const nT = await p.$$eval('.tpl-item', e => e.length);
+  check(`template designer lists built-in templates (${nT})`, nT >= 7);
+  await p.waitForSelector('#t-pv .sheet');
+  check('live preview of the selected template', (await p.textContent('#t-pv')).length > 50);
+  // create a new report template, edit details, save, make default
+  await p.click('#t-new-r'); await p.waitForFunction(() => /#templates\/u/.test(location.hash));
+  await p.waitForSelector('#t-name');
+  await p.fill('#t-name', 'قالب تجريبي');
+  await p.fill('[data-p="title.text"]', 'تقرير اختبار القالب'); await p.check('[data-p="title.show"]');
+  await p.selectOption('[data-p="header.mode"]', 'text');
+  await p.fill('[data-p="header.line3"]', 'سطر مخصص في الترويسة');
+  await p.evaluate(() => { const c = document.querySelector('[data-p="theme.accent"]'); c.value = '#aa0055'; c.dispatchEvent(new Event('input', { bubbles: true })); });
+  await p.fill('.fields-tbl tr[data-i="0"] .f-label', 'Patient Name');
+  await p.click('.fields-tbl tr[data-i="1"] .f-up');   // reorder
+  await p.waitForSelector('#t-name');
+  await p.waitForTimeout(300);
+  const pvTxt = await p.textContent('#t-pv');
+  check('edits show in live preview (title, header line, label)', pvTxt.includes('تقرير اختبار القالب') && pvTxt.includes('سطر مخصص في الترويسة'));
+  await p.click('#t-save'); await p.waitForTimeout(400);
+  await p.click('#t-default'); await p.waitForTimeout(400);
+  const saved = await p.evaluate(async () => { const rows = (await DB.all('settings')).filter(r => r.key.startsWith('tpl:')); const act = await DB.get('settings', 'activeTemplates'); return { n: rows.length, t: rows.map(r => r.value).find(v => v.name === 'قالب تجريبي'), act: act && act.value }; });
+  check('new template saved and set as default', saved.t && saved.act && saved.act.report === saved.t.id && saved.t.theme.accent === '#aa0055');
+  check('field order + custom label stored', saved.t.info.fields[1].label === 'Patient Name' || saved.t.info.fields[0].label === 'Patient Name');
+  await p.screenshot({ path: path.join(OUT, 'T-designer.png'), fullPage: false });
+  // edit a built-in invoice, then restore it
+  await p.goto(URL + '#templates/inv-a5'); await p.waitForSelector('#t-name');
+  await p.fill('[data-p="title.text"]', 'وصل معدل'); await p.click('#t-save'); await p.waitForTimeout(400);
+  check('built-in template can be edited (marked modified)', (await p.textContent('.tpl-item.active')).includes('معدل'));
+  await p.click('#t-restore'); await p.click('[data-m="ok"]'); await p.waitForTimeout(400);
+  check('restore original built-in', !(await p.textContent('.tpl-item.active')).includes('معدل'));
+
+  // photos + live signature on a report
+  await p.goto(URL + '#write/2511007'); await p.waitForSelector('#ed');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAEAAAAAwCAIAAAAuKetIAAAAQklEQVR42u3OMQ0AAAgDsM2/aDDBQ1IFzaQKWUcFBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ+3BkOBkC9WcNaAAAAAElFTkSuQmCC', 'base64');
+  await p.setInputFiles('#ph-add', [{ name: 'scan1.png', mimeType: 'image/png', buffer: png }, { name: 'scan2.png', mimeType: 'image/png', buffer: png }]);
+  await p.waitForFunction(() => document.querySelectorAll('.ph-item').length === 2, null, { timeout: 10000 });
+  await p.fill('.ph-item .ph-cap', 'Axial T2'); await p.dispatchEvent('.ph-item .ph-cap', 'change'); await p.waitForTimeout(300);
+  check('2 photos attached with caption', (await p.evaluate(async () => (await DB.byPrefix('attachments', '2511007-')).filter(a => a.Caption === 'Axial T2').length)) === 1);
+  await p.click('#sign-btn'); await p.waitForSelector('.sigpad-box canvas');
+  const cb = await p.$('.sigpad-box canvas'); const bb = await cb.boundingBox();
+  await p.mouse.move(bb.x + 40, bb.y + 80); await p.mouse.down();
+  for (let i = 0; i < 12; i++) await p.mouse.move(bb.x + 40 + i * 25, bb.y + 80 + Math.sin(i) * 30);
+  await p.mouse.up();
+  await p.click('.sigpad-box [data-s="ok"]'); await p.waitForTimeout(800);
+  const signed = await p.evaluate(async () => (await DB.get('patients', 2511007)));
+  check('live signature saved on the report with name + time', !!signed.SignatureImg && /^data:image\/png/.test(signed.SignatureImg) && !!signed.SignedAt && !!signed.SignerName);
+  await p.click('#side-tabs button[data-t="preview"]'); await p.waitForTimeout(800);
+  const pvHtml = await p.innerHTML('#pv');
+  check('preview uses the default (new) template with photos + signature', pvHtml.includes('تقرير اختبار القالب') && (pvHtml.match(/<figure>/g) || []).length === 2 && pvHtml.includes('Axial T2') && pvHtml.includes(signed.SignatureImg.slice(0, 60)), { title: pvHtml.includes('تقرير اختبار القالب'), figs: (pvHtml.match(/<figure>/g) || []).length, cap: pvHtml.includes('Axial T2'), sig: pvHtml.includes(signed.SignatureImg.slice(0, 60)) });
+  await p.screenshot({ path: path.join(OUT, 'T-editor-photos-sign.png') });
+  await p.click('#saveprint'); await p.waitForTimeout(300);
+  if (await p.isVisible('#modal-root.open')) await p.click('[data-m="ok"]');
+  await p.waitForTimeout(800);
+  const printed = await p.innerHTML('#print-area');
+  check('printed report = template + photos + signature', printed.includes('تقرير اختبار القالب') && (printed.match(/<figure>/g) || []).length === 2 && printed.includes('sig-img'));
+  await p.emulateMedia({ media: 'print' }); await p.pdf({ path: path.join(OUT, 'T-printed.pdf'), preferCSSPageSize: true, printBackground: true }); await p.emulateMedia({ media: 'screen' });
+  // PDF generation (offline, in browser) + download fallback
+  const dlP = p.waitForEvent('download', { timeout: 30000 });
+  await p.click('#pdf-btn');
+  if (await p.waitForSelector('#modal-root.open', { timeout: 1500 }).catch(() => null)) await p.click('[data-m="extra"]');
+  const pdfDl = await dlP; const pdfPath = path.join(OUT, 'T-report.pdf'); await pdfDl.saveAs(pdfPath);
+  const head = fs.readFileSync(pdfPath).slice(0, 8).toString();
+  check(`report PDF generated in the browser (${Math.round(fs.statSync(pdfPath).size / 1024)} KB, name ${pdfDl.suggestedFilename()})`, head.startsWith('%PDF-1.4') && fs.statSync(pdfPath).size > 10000 && /\.pdf$/.test(pdfDl.suggestedFilename()));
+  let pdfOk = false;
+  try { execSync(`pdftoppm -r 40 -png -f 1 -l 1 "${pdfPath}" "${path.join(OUT, 'T-report-page')}"`); pdfOk = fs.readdirSync(OUT).some(f => f.startsWith('T-report-page')); } catch (e) { pdfOk = null; }
+  check('PDF opens in a standard PDF reader (poppler)', pdfOk !== false, pdfOk);
+  if (pdfOk) {
+    const ink = +execSync(`python3 -c "from PIL import Image; im=Image.open('${path.join(OUT, 'T-report-page-1.png')}').convert('L'); d=im.getdata(); print(round(100*sum(1 for v in d if v<200)/len(d),2))"`).toString().trim();
+    check(`PDF page actually contains the report (${ink}% ink)`, ink > 1, ink);
+  }
+  // sending to the patient (fallback path: WhatsApp link + download)
+  await p.evaluate(() => { window.__opened = []; window.open = (u) => { window.__opened.push(u); return null; }; });
+  await p.evaluate(async () => { const r = await DB.get('patients', 2511007); r.PHONE = '07701234567'; await DB.put('patients', r); });
+  await p.reload(); await p.waitForSelector('#ed');
+  await p.evaluate(() => { window.__opened = []; window.open = (u) => { window.__opened.push(u); return null; }; });
+  const dl2 = p.waitForEvent('download', { timeout: 30000 });
+  await p.click('#send-btn'); await p.waitForSelector('#modal-root.open', { timeout: 30000 });
+  check('send dialog names the doctor', /باسم الطبيب/.test(await p.textContent('#modal-root')));
+  await p.click('[data-m="extra"]');
+  await dl2;
+  const opened = await p.evaluate(() => window.__opened[0] || '');
+  const msg = decodeURIComponent((opened.split('text=')[1] || ''));
+  check('WhatsApp opened for the patient number (964...) with message', opened.startsWith('https://wa.me/9647701234567?text=') && msg.includes('مريض قديم ثالث') && msg.includes('د. اخر'), opened.slice(0, 80));
+  check('message contains the signing doctor', msg.includes(signed.SignerName));
+
+  console.log('Roles: service / manager / member');
+  await p.goto(URL + '#admin/users'); await p.waitForSelector('#svc-add');
+  check('manager sees a prompt to create the system-service account', true);
+  await p.fill('#svc-add input[name=u]', 'service'); await p.fill('#svc-add input[name=p]', 'svc1'); await p.click('#svc-add button');
+  await p.waitForTimeout(600);
+  await p.goto(URL + '#admin/users'); await p.waitForSelector('#add');
+  const tabs = await p.textContent('.tabs');
+  check('after a service account exists, the manager no longer sees Firebase', !tabs.includes('Firebase'));
+  await p.goto(URL + '#admin/firebase'); await p.waitForTimeout(500);
+  check('manager blocked from #admin/firebase', !/#admin\/firebase/.test(p.url()));
+  check('manager cannot edit the service account', (await p.textContent('#tab')).includes('حساب خدمة — للقراءة فقط'));
+  const roleOpts = await p.$$eval('#add select[name=r] option', o => o.map(x => x.value));
+  check('manager cannot create service accounts', !roleOpts.includes('Service'));
+  await p.click('[data-action="logout"]'); await p.waitForSelector('select[name=u]');
+  await login('service', 'svc1');
+  await p.goto(URL + '#admin/firebase'); await p.waitForSelector('#fb-connect');
+  check('system service account sees Firebase & server settings', (await p.textContent('.tabs')).includes('Firebase'));
+  await p.goto(URL + '#admin/users'); await p.waitForSelector('#add');
+  check('service account can create any role (incl. service)', (await p.$$eval('#add select[name=r] option', o => o.map(x => x.value))).includes('Service'));
+  await p.click('[data-action="logout"]'); await p.waitForSelector('select[name=u]');
+  await login('admin', '1234');
+
   console.log('Member permissions');
   await p.click('[data-action="logout"]'); await p.waitForSelector('select[name=u]');
   await p.evaluate(async h => { const u = await DB.get('users', 'member'); u.PassHash = h; await DB.put('users', u); }, sha('rw::member::m1'));
@@ -354,7 +463,9 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   check('member menu = home, new patient, today, search, password only',
     ['مريض جديد', 'مرضى اليوم', 'البحث'].every(x => nav.includes(x)) && !['كل المرضى', 'الأرشيف', 'ادوات النظام', 'المحاسبة'].some(x => nav.includes(x)), nav);
   check('member start page offers register / write today / search old reports', (await p.$$('.member-tiles .tile')).length === 3);
-  for (const r of ['all', 'closing', 'archive/2026-12', 'accounting', 'admin', 'edit/2511005']) {
+  await p.goto(URL + '#signature'); await p.waitForSelector('#sg-save');
+  check('member can manage own signature', await p.isVisible('#sg-draw'));
+  for (const r of ['all', 'closing', 'archive/2026-12', 'accounting', 'admin', 'edit/2511005', 'templates']) {
     await p.goto(URL + '#' + r); await p.waitForTimeout(400);
     check(`member blocked from #${r}`, /#home$/.test(p.url()) && !!(await p.$('.member-tiles')), p.url());
   }

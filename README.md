@@ -18,10 +18,36 @@ This is the radiology reporting and patient accounting system for Al-Shifa Priva
 | Audit & backups | Activity log (month opened/closed/reopened, snapshots, financial corrections, record edits, exports and restores). Backup history inside the browser that skips identical backups. Import shows a preview and validates the file; merging keeps the newer record; full replace takes an automatic backup first |
 | Firebase | Every store syncs. Monthly numbers are allocated in a Firestore transaction. Saves check record revisions so a stale copy can't overwrite a newer one. Uploads and downloads skip records that are newer on the target. A badge shows connected / offline / syncing |
 
-## Database (IndexedDB `report-writer`, version 3)
+## Roles
+
+| Role | Can do |
+|---|---|
+| **خدمة النظام (Service)** | Everything, including Firebase/sync and server settings and managing service accounts. The first account created on a fresh install is a Service account. |
+| **مدير (Admin / manager)** | Everything except Firebase and server settings. Cannot see or change service accounts. On an existing installation the manager is asked to create a Service account once; until one exists the manager keeps access to the Firebase page. |
+| **مستخدم (Member)** | Register patients and print receipts, write/sign/print/PDF/send reports, search old reports, manage own signature, change password. |
+
+## Print templates (ادوات ← قوالب الطباعة)
+
+Report and invoice/receipt layouts are fully editable:
+- paper size (A4/A5/Letter/80 mm thermal), orientation, margins and page numbers
+- header (hospital image, text + logo, or none for pre-printed paper) and footer (image, text or none)
+- title, and which patient fields appear (labels and order editable; table or line layout, 1–4 columns)
+- report font/size/spacing, signature (source, label, name, title, fixed image, date), photo grid, receipt closing text
+- colours, fonts, watermark and advanced CSS
+
+There are 7 built-in templates (4 report, 3 invoice), which can be edited and restored to the original. You can add new templates at any time (new, duplicate, import/export JSON) and choose a default per type. The report editor also lets you pick a template per print. Templates are stored as `settings` rows `tpl:<id>` and sync like other data.
+
+## Photos, PDF, signatures and sending
+
+- **Photos:** add from file or paste into the editor. They are compressed to under about 900 KB each and stored in `attachments`. Each photo has a caption and a "print" switch, and prints in the template's grid.
+- **PDF:** the page is rendered by the browser itself (HTML → SVG → canvas), so Arabic and mixed text match the preview exactly. Pages break at blank lines, the footer and page numbers repeat, and the PDF is written by an included writer with no library and no internet. It is saved into a chosen folder on the computer (one sub-folder per month; Chrome/Edge desktop) or downloaded. It can also be saved automatically on every print.
+- **Signatures:** each user can draw or upload a signature and set the name and title shown in the signature ("توقيعي"). A live signature (mouse/pen/finger) can be drawn on any report; it is stored on that report with the signer's name and time.
+- **Sending to the patient:** the system share sheet attaches the PDF directly (WhatsApp/Telegram/e-mail, where the browser supports file sharing). Otherwise WhatsApp opens on the patient's number (Iraqi numbers → 964…) with an editable message containing the patient, the exam, the referring doctor and the signing doctor, and the PDF is downloaded so you can attach it.
+
+## Database (IndexedDB `report-writer`, version 4)
 
 The upgrade from v1 only **adds** stores, so existing records are never cleared:
-`monthlyArchives, accountingPeriods, sequenceCounters, activityLog, dictionaryWords, dictionaryCorrections, medicalTerms, userDictionary, learningStatistics, reportQualityHistory, backups` (v2) and `outbox, syncState, syncConflicts` (v3, for sync). `backups`, `learningStatistics` and the sync stores stay on the device.
+`monthlyArchives, accountingPeriods, sequenceCounters, activityLog, dictionaryWords, dictionaryCorrections, medicalTerms, userDictionary, learningStatistics, reportQualityHistory, backups` (v2) and `outbox, syncState, syncConflicts` (v3, for sync), `attachments, localFiles` (v4). `backups`, `learningStatistics` and the sync stores stay on the device.
 
 On first start with old data, the migration:
 1. takes a pinned recovery backup (shown under ادوات النظام ← النسخ الاحتياطي)
@@ -38,6 +64,7 @@ src/shell.html  styles.css  styles-v2.css      layout & styles
 src/db.js                                       storage layer (IndexedDB / Firestore)
 src/lexicon.js  spell.js                        medical vocabulary, spelling & quality engine, dictionary/learning
 src/accounting.js                               periods, numbering, closing, snapshots, summaries
+src/templates.js  pdf.js  sync.js               print templates, PDF export/sharing, Firebase sync
 src/app.js                                      screens
 src/assets/  src/data/en-words.txt.gz          images, compressed word list
 ```
@@ -53,6 +80,9 @@ node tests/spell.test.js
 ```
 ```bash
 node tests/sync.test.js
+```
+```bash
+node tests/templates.test.js
 ```
 ```bash
 node tests/accounting.test.js
@@ -89,6 +119,10 @@ Monthly numbers are allocated in a Firestore transaction when online. A patient 
 The sync password is never stored by the app; Firebase keeps the signed-in session on the device. The free Spark plan (50k reads, 20k writes per day, 1 GB) is normally enough for one clinic. Per-device data (backups, learning statistics, the outbox) is never uploaded.
 
 ## Known limitations
+
+- **PDF text:** PDF pages are images (exact look, Arabic included), so text in the PDF is not selectable or searchable. The printed report itself is normal text.
+- **Sending:** a WhatsApp link cannot attach a file, so on browsers without file sharing the PDF is downloaded and attached by hand. Fully automatic sending would need the WhatsApp Business API with a server and a paid account.
+- **Saving to a folder:** this needs Chrome or Edge on a computer. Other browsers download the file instead.
 
 - **Firebase numbering:** guaranteed-unique numbering needs a connection. A patient registered **offline in Firebase mode** gets a provisional monthly number. If two devices took the same number, pre-close checks block closing until the admin re-numbers the provisional records (one click). In local mode numbering is always atomic.
 - **Firebase conflicts:** "newer wins" uses each device's clock, so keep device clocks correct.

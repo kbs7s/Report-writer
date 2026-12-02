@@ -40,6 +40,7 @@
     chart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/><line x1="3" y1="20" x2="21" y2="20"/></svg>',
     book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>',
     lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
+    pen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
     wallet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>',
   };
 
@@ -210,6 +211,8 @@
     currency: 'الف دينار',
     signature: 'Dr. Nibras Jaleel Al-Obaidi\nSpecialist Radiologist',
     receiptThanks: 'شكرا لاختيارك مركزنا .. نعمل دائما لخدمتكم',
+    waMessage: 'مرحباً {name}\nنرفق لكم تقرير فحص {exam} بتاريخ {date}.\nالطبيب المحول: {doctor}\nالطبيب المختص: {signer}\n{hospital}',
+    autoPdfOnPrint: false,
     hospitalName: 'مستشفى الشفاء الاهلي',
     hospitalUnit: 'قسم الاشعة والرنين والمفراس',
     // report writing
@@ -225,9 +228,14 @@
     ],
   };
   const S = { user: null, settings: { ...DEFAULTS }, dirtyGuard: null };
-  const isAdmin = () => S.user && S.user.Role === 'Admin';
+  // Roles: Service (خدمة النظام, technical owner) > Admin (مدير) > Member (مستخدم)
+  const ROLE_AR = { Service: 'خدمة النظام', Admin: 'مدير', Member: 'مستخدم' };
+  const isService = () => !!(S.user && S.user.Role === 'Service');
+  const isAdmin = () => !!(S.user && (S.user.Role === 'Admin' || S.user.Role === 'Service'));
+  // Firebase / server settings: Service only (an Admin sees them only until the first Service account exists)
+  const canSeeServer = () => isService() || (isAdmin() && !S.hasService);
   // Member (مستخدم) role: register patients, find old reports, write/print reports — nothing else.
-  const MEMBER_ROUTES = new Set(['home', 'new', 'today', 'search', 'write', 'password']);
+  const MEMBER_ROUTES = new Set(['home', 'new', 'today', 'search', 'write', 'password', 'signature']);
   const canRoute = r => isAdmin() || MEMBER_ROUTES.has(r);
   const canViewArchive = () => isAdmin();
   const Spell = RW_Spell.createEngine();
@@ -333,7 +341,9 @@
     ['search', 'البحث في النظام', 'search'],
     ['accounting', 'المحاسبة والتقارير المالية', 'chart', true],
     ['closing', 'إغلاق الشهر والأرشيف', 'archive', 'archive'],
+    ['templates', 'قوالب الطباعة', 'print', true],
     ['admin', 'ادوات النظام', 'admin', true],
+    ['signature', 'توقيعي', 'pen'],
     ['password', 'تغير كلمة السر', 'key'],
   ];
   const PAGE_TITLES = {
@@ -346,6 +356,8 @@
     search: 'البحث في النظام',
     admin: 'ادوات النظام',
     accounting: 'المحاسبة والتقارير المالية',
+    templates: 'قوالب الطباعة',
+    signature: 'توقيعي واعدادات PDF',
     closing: 'إغلاق الشهر والأرشيف الشهري',
     archive: 'الأرشيف الشهري',
     password: 'تغير كلمة السر',
@@ -366,6 +378,14 @@
     const b = $('#backend-badge'); if (!b) return;
     const st = DB.sync;
     if (!DB.cloud) { b.textContent = 'محلي'; b.className = 'badge local'; b.title = 'البيانات محفوظة على هذا الجهاز'; return; }
+    if (S.user && !canSeeServer()) { // managers and members: simple status, no server details
+      b.onclick = () => DB.syncNow(); b.style.cursor = 'pointer';
+      const off = !st.online || !st.connected;
+      b.textContent = off ? (st.pending ? `بدون اتصال · ${st.pending} بانتظار` : 'بدون اتصال') : (st.pending || st.syncing ? 'جاري الحفظ…' : 'متزامن ✓');
+      b.className = 'badge ' + (off ? 'sync-off' : st.pending ? 'fb' : 'sync-ok');
+      b.title = off ? 'العمل مستمر على هذا الجهاز وسيتم الارسال عند عودة الاتصال' : 'البيانات متزامنة';
+      return;
+    }
     b.onclick = () => { if (isAdmin()) go('admin/firebase'); else DB.syncNow(); };
     b.style.cursor = 'pointer';
     if (st.needsLogin) { b.textContent = 'Firebase: يلزم تسجيل الدخول'; b.className = 'badge sync-off'; b.title = 'ادوات النظام ← Firebase'; }
@@ -414,7 +434,8 @@
     sb.classList.remove('hidden');
     bar.classList.remove('hidden');
     $('#who').textContent = S.user.UserName;
-    $('#who-role').textContent = S.user.Role === 'Admin' ? 'مدير النظام' : 'مستخدم';
+    $('#who-role').textContent = ROLE_AR[S.user.Role] || 'مستخدم';
+    S.hasService = (await DB.all('users')).some(u => u.Role === 'Service');
     $('#user-avatar').textContent = (S.user.UserName || 'م').slice(0, 1).toUpperCase();
 
     updateSyncBadge();
@@ -518,14 +539,14 @@
         <div class="login-wrap">
           <img class="logo" src="${IMG.logo}" alt="شعار المستشفى">
           <h1>اعداد النظام لاول مرة</h1>
-          <p class="login-sub">انشئ حساب المدير للبدء، او استورد نسخة احتياطية من جهازك.</p>
+          <p class="login-sub">انشئ حساب <b>خدمة النظام</b> (المسؤول التقني: الاعدادات، Firebase، المستخدمين)، او استورد نسخة احتياطية.</p>
           <form id="f" class="grid" style="grid-template-columns:1fr">
             <div class="field"><label>اسم المستخدم</label><input name="u" required autocomplete="username" placeholder="مثال: admin"></div>
             <div class="field"><label>كلمة السر</label>
               <div class="pw-wrap"><input name="p" type="password" required autocomplete="new-password" placeholder="اختر كلمة سر قوية">
               <button type="button" class="pw-toggle" title="اظهار / اخفاء">${ICO.eye}</button></div>
             </div>
-            <button class="btn" style="width:100%;padding:10px">انشاء حساب المدير</button>
+            <button class="btn" style="width:100%;padding:10px">انشاء حساب خدمة النظام</button>
           </form>
           <div class="divider">او</div>
           <div style="display:flex;flex-direction:column;gap:8px">
@@ -542,8 +563,8 @@
       e.preventDefault();
       const u = e.target.u.value.trim(), p = e.target.p.value;
       if (!u) return;
-      await DB.put('users', { UserName: u, PassHash: await hashPw(u, p), Role: 'Admin' });
-      toast('تم انشاء حساب المدير بنجاح');
+      await DB.put('users', { UserName: u, PassHash: await hashPw(u, p), Role: 'Service' });
+      toast('تم انشاء حساب خدمة النظام — انشئ بعده حسابات المدير والمستخدمين');
       render();
     };
     $('#imp').onchange = e => importBackup(e.target.files[0], false).then(render);
@@ -635,6 +656,7 @@
     ];
     if (isAdmin()) tiles.push(['accounting', 'chart', 'المحاسبة', 'ملخصات مالية يومية وشهرية وسنوية']);
     if (canViewArchive()) tiles.push(['closing', 'archive', 'إغلاق الشهر والأرشيف', `الشهر الحالي: ${STATUS_AR[(period && period.Status) || 'Open']}`]);
+    if (isAdmin()) tiles.push(['templates', 'print', 'قوالب الطباعة', 'تصميم التقرير والوصل والفاتورة']);
     if (isAdmin()) tiles.push(['admin', 'admin', 'ادوات النظام', 'المستخدمين، القاموس، الاعدادات والنسخ']);
 
     const queueRows = [...pend, ...done].slice(0, 8);
@@ -1113,6 +1135,12 @@
             <div class="row" style="flex-wrap:nowrap"><input id="copy-pid" placeholder="PID" class="ltr num" style="min-width:0;flex:1"><button class="btn small ghost" id="copy-btn" ${readOnly ? 'disabled' : ''}>نسخ</button></div>
             <a class="btn small ghost" href="#edit/${p.PID}">تعديل بيانات المريض</a>
             <button class="btn small ghost" id="receipt">${ICO.print} طباعة الوصل</button>
+            <label>📷 صور الفحص (تطبع مع التقرير) <span id="ph-count" class="badge num"></span></label>
+            <div id="ph-list" class="ph-list"></div>
+            <label class="btn small ghost ${readOnly ? 'hidden' : ''}">＋ اضافة صور<input type="file" id="ph-add" accept="image/*" multiple hidden></label>
+            <p class="muted tiny" style="margin:0">او الصق صورة (Ctrl+V) داخل المحرر لاضافتها هنا</p>
+            <label>التوقيع</label>
+            <div id="sig-state" class="tiny"></div>
           </div>
         </aside>
 
@@ -1194,6 +1222,11 @@
               <button class="btn" id="save" ${readOnly ? 'disabled' : ''}>${ICO.check} حفظ (Ctrl+S)</button>
               <button class="btn green" id="saveprint">${ICO.print} ${readOnly ? 'طباعة التقرير' : 'حفظ وطباعة التقرير'}</button>
               <button class="btn ghost" id="check-now">فحص التقرير</button>
+              <span class="spacer"></span>
+              <select id="rtpl" title="قالب طباعة التقرير">${tplOptions('report', activeTpl('report').id)}</select>
+              <button class="btn ghost" id="sign-btn" ${readOnly ? 'disabled' : ''} title="توقيع الطبيب مباشرة على هذا التقرير">✍ توقيع مباشر</button>
+              <button class="btn ghost" id="pdf-btn" title="حفظ التقرير PDF في مجلد على الحاسوب">📄 حفظ PDF</button>
+              <button class="btn ghost" id="send-btn" title="ارسال التقرير PDF الى رقم المريض">📤 ارسال للمريض</button>
             </div>
           </div>
         </section>
@@ -1248,12 +1281,13 @@
       ind.textContent = saving ? 'جاري الحفظ…' : dirty ? 'تغييرات غير محفوظة' : (lastSavedAt ? `محفوظ ${lastSavedAt}` : 'محفوظ');
       ind.className = 'dirty-dot' + (dirty ? ' unsaved' : '');
     };
-    const renderPreview = () => {
+    let pendingSign = null;   // live signature waiting to be saved with the report
+    const currentRec = () => ({ ...baseRec, RTXT: sanitize(ed.innerHTML), ...(pendingSign || {}) });
+    const renderPreview = async () => {
       if ($('#side-preview').classList.contains('hidden') && $('#ws').dataset.mpanel !== 'preview') return;
-      $('#pv').innerHTML = `<div class="sheet">${reportHTML({ ...p, RTXT: sanitize(ed.innerHTML) })}</div>`;
-      // render at true A4 width (same layout as the printout) and scale it to fit the panel
-      const sheet = $('#pv .sheet'); const avail = $('#pv').clientWidth;
-      if (sheet && avail) { sheet.style.zoom = 1; sheet.style.zoom = Math.min(1, (avail - 2) / sheet.offsetWidth).toFixed(3); }
+      const r = await reportDoc(currentRec(), { tplId: $('#rtpl') && $('#rtpl').value, preview: true });
+      $('#pv').innerHTML = sheetHTML(r);
+      fitSheet($('#pv'));   // true paper size (same layout as the printout), scaled to fit the panel
     };
 
     /* ---------- analysis & highlights ---------- */
@@ -1419,6 +1453,8 @@
       if (readOnly) return;
       const cd = e.clipboardData; if (!cd) return;
       e.preventDefault();
+      const imgs = Array.from(cd.files || []).filter(f => /^image\//.test(f.type));
+      if (imgs.length) { addPhotos(imgs); return; }
       const html = cd.getData('text/html');
       if (html && !pastePlainNext) document.execCommand('insertHTML', false, cleanPastedHtml(html));
       else document.execCommand('insertText', false, cd.getData('text/plain'));
@@ -1607,15 +1643,18 @@
       try {
         const latest = await DB.get('patients', p.PID) || p;
         if ((latest._rev || 0) > (baseRec._rev || 0)) throw Object.assign(new Error('conflict'), { code: 'conflict', latest });
-        const rec = { ...latest };
+        const rec = { ...latest, ...(pendingSign || {}) };
         rec.RTXT = sanitize(ed.innerHTML);
         rec.State = hasText(rec.RTXT) ? 'Completed' : 'Pending';
         if (printing) { rec.PRINTDATE = today(); rec.PRINTTIME = nowTime(); }
         const info = await Acct.checkEdit(latest, rec, { reportOnly: true });
         if (!info.changed.length && !printing) { dirty = false; return latest; }
         rec.UpdatedBy = S.user.UserName;
+        if (hasText(rec.RTXT) && rec.RTXT !== latest.RTXT) rec.ReportBy = S.user.UserName;
         await DB.put('patients', rec);
         await Acct.logEdit(latest, rec, S.user.UserName, info);
+        if (pendingSign) Acct.log({ user: S.user.UserName, action: 'Report signed', period: rec.PeriodKey || '', recordId: rec.PID, description: `${rec.SignerName || ''} — ${rec.SignedAt || ''}` }).catch(() => {});
+        pendingSign = null; showSign(rec);
         Dict.learnOnSave(baseRec.RTXT, rec.RTXT).catch(() => {});
         baseRec = rec;
         dirty = false; lastSavedAt = nowTime().slice(0, 5) + (auto ? ' (تلقائي)' : '');
@@ -1657,9 +1696,69 @@
     $('#saveprint').onclick = async () => {
       if (!(await finalReview())) return;
       const rec = readOnly ? await markPrinted(p.PID) : await save(true);
-      if (rec) printReport(rec);
+      if (!rec) return;
+      await printReport(rec, $('#rtpl').value);
+      if (S.settings.autoPdfOnPrint) saveReportPdf(rec, { tplId: $('#rtpl').value, silent: true }).catch(() => {});
     };
     $('#receipt').onclick = () => printReceipt(baseRec);
+    $('#rtpl').onchange = () => { renderPreview(); };
+    const savedRec = async () => (readOnly || !dirty && !pendingSign ? (await DB.get('patients', p.PID)) || baseRec : await save(false));
+    $('#pdf-btn').onclick = async () => { const rec = await savedRec(); if (rec) saveReportPdf(rec, { tplId: $('#rtpl').value }).catch(e => toast(errMsg(e), 'err')); };
+    $('#send-btn').onclick = async () => { const rec = await savedRec(); if (rec) sendReport(rec, { tplId: $('#rtpl').value }).catch(e => toast(errMsg(e), 'err')); };
+    /* live signature */
+    const showSign = r => {
+      const el = $('#sig-state'); if (!el) return;
+      el.innerHTML = r.SignatureImg ? `<img src="${r.SignatureImg}" alt="" class="sig-thumb"><div>${esc(r.SignerName || '')} · ${esc(r.SignedAt || '')}${pendingSign ? ' <b class="warn-txt">(غير محفوظ)</b>' : ''}</div>`
+        : '<span class="muted">بدون توقيع مباشر — يستخدم توقيع الطبيب المحفوظ او النص الافتراضي</span>';
+    };
+    showSign(baseRec);
+    $('#sign-btn').onclick = async () => {
+      const u = await DB.get('users', S.user.UserName);
+      const def = String(S.settings.signature || '').split('\n');
+      const img = await signaturePad({ title: `توقيع التقرير — ${baseRec.PName}`, hint: `سيظهر باسم ${(u && u.DisplayName) || def[0] || S.user.UserName} مع التاريخ والوقت` });
+      if (!img) return;
+      pendingSign = { SignatureImg: img, SignerName: (u && u.DisplayName) || def[0] || S.user.UserName, SignerTitle: (u && u.DisplayName ? u.SignTitle : def.slice(1).join('\n')) || '',
+        SignedBy: S.user.UserName, SignedAt: `${fmtDate(today())} ${nowTime().slice(0, 5)}` };
+      showSign({ ...baseRec, ...pendingSign });
+      await save(false);
+      renderPreview();
+    };
+    /* photos printed with the report */
+    const drawPhotos = async () => {
+      const list = await photosFor(p.PID);
+      $('#ph-count').textContent = list.length || '';
+      $('#ph-list').innerHTML = list.map(a => `<div class="ph-item" data-id="${esc(a.id)}">
+          <img src="${a.dataUrl}" alt="">
+          <input class="ph-cap" value="${esc(a.Caption || '')}" placeholder="وصف الصورة" ${readOnly ? 'disabled' : ''}>
+          <label class="chk tiny"><input type="checkbox" class="ph-print" ${a.Print !== false ? 'checked' : ''} ${readOnly ? 'disabled' : ''}> طباعة</label>
+          ${readOnly ? '' : '<button class="btn tiny ghost ph-del" title="حذف">✕</button>'}</div>`).join('');
+    };
+    const addPhotos = async files => {
+      let n = 0;
+      for (const f of files) {
+        if (!/^image\//.test(f.type)) continue;
+        try {
+          const { dataUrl, width, height } = await fileToDataUrl(f);
+          await DB.put('attachments', { id: `${p.PID}-${Date.now()}${Math.random().toString(36).slice(2, 6)}`, PID: p.PID, Name: f.name || 'صورة', Caption: '', Print: true, dataUrl, width, height, CreatedAt: new Date().toISOString(), CreatedBy: S.user.UserName });
+          n++;
+        } catch (e) { toast(errMsg(e), 'err'); }
+      }
+      if (n) { toast(`تمت اضافة ${n} صورة`); await drawPhotos(); renderPreview(); }
+    };
+    $('#ph-add').onchange = e => { addPhotos(Array.from(e.target.files)); e.target.value = ''; };
+    $('#ph-list').addEventListener('change', async e => {
+      const it = e.target.closest('.ph-item'); if (!it) return;
+      const a = await DB.get('attachments', it.dataset.id); if (!a) return;
+      if (e.target.classList.contains('ph-cap')) a.Caption = e.target.value.trim();
+      if (e.target.classList.contains('ph-print')) a.Print = e.target.checked;
+      await DB.put('attachments', a); renderPreview();
+    });
+    $('#ph-list').addEventListener('click', async e => {
+      const b = e.target.closest('.ph-del'); if (!b) return;
+      const ok = await showModal({ title: 'حذف الصورة', message: 'حذف هذه الصورة من التقرير؟', confirmText: 'حذف', danger: true });
+      if (!ok) return; await DB.del('attachments', b.closest('.ph-item').dataset.id); await drawPhotos(); renderPreview();
+    });
+    drawPhotos();
 
     /* ---------- layout: side tabs, resizer, mobile panels, focus mode ---------- */
     const setSide = t => {
@@ -2388,7 +2487,8 @@
   const ACTION_AR = {
     'Month opened': 'فتح شهر', 'Month closed': 'اغلاق شهر', 'Month reopened': 'اعادة فتح شهر', 'Closing snapshot generated': 'توليد لقطة الاغلاق',
     'Financial correction': 'تصحيح مالي', 'Patient added to historical period': 'اضافة مريض لفترة سابقة', 'Patient record changed': 'تعديل سجل مريض',
-    'Sync conflict': 'تعارض مزامنة', 'Sync enabled': 'تفعيل المزامنة',
+    'Sync conflict': 'تعارض مزامنة', 'Sync enabled': 'تفعيل المزامنة', 'User changed': 'تعديل المستخدمين', 'Template changed': 'تعديل قوالب الطباعة',
+    'Report sent': 'ارسال تقرير', 'Report PDF saved': 'حفظ تقرير PDF', 'Report signed': 'توقيع تقرير',
     'Archive exported': 'تصدير أرشيف', 'Archive restored': 'استرجاع أرشيف', 'Patient deleted': 'حذف مريض', 'Database migrated': 'ترقية قاعدة البيانات',
     'Report changed in closed period': 'تعديل تقرير في شهر مغلق', 'Backup restored': 'استرجاع نسخة احتياطية', 'Dictionary changed': 'تعديل القاموس',
   };
@@ -2398,6 +2498,242 @@
         <td class="num">${esc(l.Period)}</td><td class="num">${esc(l.RecordID)}</td><td class="tiny">${esc(l.Description)}</td></tr>`).join('')}
     </tbody></table></div>` : '<p class="muted">لا توجد عمليات مسجلة</p>';
   }
+
+  /* ================= Template designer (قوالب الطباعة) ================= */
+  const getPath = (o, path) => path.split('.').reduce((x, k) => (x == null ? x : x[k]), o);
+  const setPath = (o, path, v) => { const ks = path.split('.'); let x = o; ks.slice(0, -1).forEach(k => { if (x[k] == null || typeof x[k] !== 'object') x[k] = {}; x = x[k]; }); x[ks[ks.length - 1]] = v; };
+  const SIGN_MODES = [['user', 'توقيع الطبيب كاتب التقرير (من صفحة توقيعي) او التوقيع المباشر'], ['template', 'صورة توقيع ثابتة في القالب'], ['text', 'نص فقط (بدون صورة)']];
+  async function saveTemplate(t) {
+    const clean = JSON.parse(JSON.stringify(t)); delete clean.modified;
+    await saveSetting('tpl:' + t.id, clean);
+    Acct.log({ user: S.user.UserName, action: 'Template changed', description: `حفظ قالب «${t.name}»` }).catch(() => {});
+  }
+  async function deleteTemplate(id) { await DB.del('settings', 'tpl:' + id); delete S.settings['tpl:' + id]; }
+
+  routes.templates = async function (arg) {
+    const all = tplList();
+    const act = { ...DEFAULT_TPL, ...(S.settings.activeTemplates || {}) };
+    const cur = all.find(t => t.id === arg) || all.find(t => t.id === act.report);
+    let t = JSON.parse(JSON.stringify(cur));
+    let dirty = false;
+    const sample = (await DB.all('patients')).filter(x => hasText(x.RTXT)).sort((a, b) => String(b._updatedAt || b.DT).localeCompare(String(a._updatedAt || a.DT)))[0]
+      || { PID: 2612001, MonthlyNumber: 1, PeriodKey: curPeriod(), PName: 'اسم المريض (مثال)', PAGE: '45', PSEX: 'ذكر', DT: today(), Dname: 'د. الطبيب المحول', TestType: 'MRI', Contrast: 'Native', PRICE: 75, PAID: 75, PHONE: '07700000000', NUSER: S.user.UserName, Testeer: 'الفاحص', Notess: '', CreatedAt: new Date().toISOString(),
+        RTXT: '<div><font color="#0072BC"><b>BRAIN MRI native</b></font></div><div>&nbsp;</div><div>Normal gray and white matter signal. No mid line shift. No hydrocephalus.</div><div>&nbsp;</div><div><b><u>IMPRESSION:</u></b> Normal study.</div>' };
+    const samplePhotos = sample.PID ? (await photosFor(sample.PID)).filter(x => x.Print !== false) : [];
+    const demoPhotos = samplePhotos.length ? samplePhotos : [{ dataUrl: IMG.logo, caption: 'صورة توضيحية 1' }, { dataUrl: IMG.logo, caption: 'صورة توضيحية 2' }];
+    const isRep = t.type === 'report';
+    const sel = (path, opts) => `<select data-p="${path}">${opts.map(([v, l]) => `<option value="${esc(v)}" ${String(getPath(t, path)) === String(v) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+    const inp = (path, type = 'text', attrs = '') => type === 'checkbox'
+      ? `<input type="checkbox" data-p="${path}" ${getPath(t, path) ? 'checked' : ''} ${attrs}>`
+      : `<input type="${type}" data-p="${path}" value="${esc(getPath(t, path) ?? '')}" ${attrs}>`;
+    const fld = (label, html, cls = '') => `<div class="field ${cls}"><label>${label}</label>${html}</div>`;
+    const imgCtl = (path, defLabel) => `<div class="img-ctl"><img src="${getPath(t, path) || ''}" alt="" class="${getPath(t, path) ? '' : 'hidden'}">
+      <span class="muted tiny">${getPath(t, path) ? 'صورة مخصصة' : defLabel}</span>
+      <label class="btn tiny ghost">رفع صورة<input type="file" accept="image/*" data-img="${path}" hidden></label>
+      ${path === 'signature.image' ? '<button type="button" class="btn tiny ghost" data-draw="signature.image">✍ رسم</button>' : ''}
+      ${getPath(t, path) ? `<button type="button" class="btn tiny ghost" data-imgclear="${path}">${path === 'signature.image' ? 'ازالة' : 'استخدام الافتراضية'}</button>` : ''}</div>`;
+    const usedKeys = new Set((t.info.fields || []).map(x => x.key));
+    view().innerHTML = `
+      <div class="page-head"><h1>${ICO.print} قوالب الطباعة</h1>
+        <div class="row">
+          <button class="btn small" id="t-new-r">＋ قالب تقرير جديد</button>
+          <button class="btn small" id="t-new-i">＋ قالب وصل / فاتورة جديد</button>
+          <label class="btn small ghost">استيراد قالب<input type="file" id="t-imp" accept=".json" hidden></label>
+        </div></div>
+      <div class="tpl-layout">
+        <aside class="tpl-list card">
+          ${[['report', 'قوالب التقرير'], ['invoice', 'قوالب الوصل / الفاتورة']].map(([type, title]) => `<h2>${title}</h2>
+            ${all.filter(x => x.type === type).map(x => `<a href="#templates/${esc(x.id)}" class="tpl-item ${x.id === t.id ? 'active' : ''}">
+              <b>${esc(x.name)}</b>
+              <span>${x.id === act[type] ? '<span class="badge sync-ok">الافتراضي</span>' : ''}${x.builtin ? `<span class="badge">${x.modified ? 'مدمج · معدل' : 'مدمج'}</span>` : '<span class="badge local">مخصص</span>'}
+              <small class="muted">${esc(x.page.size)}</small></span></a>`).join('')}`).join('')}
+        </aside>
+        <section class="tpl-editor">
+          <div class="card tpl-bar">
+            <input id="t-name" value="${esc(t.name)}" class="tpl-name" aria-label="اسم القالب">
+            <span class="badge">${isRep ? 'تقرير' : 'وصل / فاتورة'}</span>
+            <span id="t-dirty" class="tiny muted"></span><span class="spacer"></span>
+            <button class="btn small" id="t-save">${ICO.check} حفظ</button>
+            ${t.id === act[t.type] ? '' : '<button class="btn small soft" id="t-default">جعله الافتراضي</button>'}
+            <button class="btn small ghost" id="t-dup">نسخ كقالب جديد</button>
+            <button class="btn small ghost" id="t-test">طباعة تجريبية</button>
+            <button class="btn small ghost" id="t-exp">تصدير</button>
+            ${t.builtin && t.modified ? '<button class="btn small ghost" id="t-restore">استعادة الاصل</button>' : ''}
+            ${!t.builtin ? '<button class="btn small red" id="t-del">حذف</button>' : ''}
+          </div>
+          <div class="tpl-cols">
+            <form id="tf" class="tpl-form" autocomplete="off">
+              <details open class="card"><summary>الورق والهوامش</summary><div class="grid g3">
+                ${fld('حجم الورق', sel('page.size', [['A4', 'A4'], ['A5', 'A5'], ['Letter', 'Letter'], ['80mm', 'طابعة حرارية 80mm']]))}
+                ${fld('الاتجاه', sel('page.orientation', [['portrait', 'عمودي'], ['landscape', 'افقي']]))}
+                ${fld('ترقيم الصفحات', inp('pageNumbers', 'checkbox'))}
+                ${fld('الهامش العلوي mm', inp('page.margin.top', 'number', 'min="0" max="80" step="1"'))}
+                ${fld('الهامش السفلي mm', inp('page.margin.bottom', 'number', 'min="0" max="80"'))}
+                ${fld('الهامش الايمن mm', inp('page.margin.right', 'number', 'min="0" max="50"'))}
+                ${fld('الهامش الايسر mm', inp('page.margin.left', 'number', 'min="0" max="50"'))}
+              </div></details>
+              <details open class="card"><summary>الترويسة (اعلى الورقة)</summary><div class="grid g3">
+                ${fld('النوع', sel('header.mode', [['image', 'صورة ترويسة'], ['text', 'نص + شعار'], ['none', 'بدون (ورق مطبوع مسبقاً)']]))}
+                ${fld('ارتفاع الصورة mm (0 = تلقائي)', inp('header.heightMm', 'number', 'min="0" max="120"'))}
+                ${fld('صورة الترويسة', imgCtl('header.image', 'صورة المستشفى الافتراضية'), 'wide')}
+                ${fld('السطر الاول', inp('header.line1'))}${fld('السطر الثاني', inp('header.line2'))}${fld('السطر الثالث', inp('header.line3'))}
+                ${fld('اظهار الشعار', inp('header.logo', 'checkbox'))}
+                ${fld('المحاذاة', sel('header.align', [['center', 'وسط'], ['right', 'يمين'], ['left', 'يسار']]))}
+              </div><p class="muted tiny">يمكن استخدام {hospital} و {unit} في النصوص.</p></details>
+              <details open class="card"><summary>العنوان</summary><div class="grid g3">
+                ${fld('اظهار العنوان', inp('title.show', 'checkbox'))}${fld('النص', inp('title.text'))}
+                ${fld('الحجم px', inp('title.size', 'number', 'min="8" max="40"'))}${fld('المحاذاة', sel('title.align', [['center', 'وسط'], ['right', 'يمين'], ['left', 'يسار']]))}
+              </div></details>
+              <details open class="card"><summary>بيانات المريض — الحقول وترتيبها</summary>
+                <div class="grid g3">${fld('اظهار', inp('info.show', 'checkbox'))}${fld('الشكل', sel('info.style', [['table', 'جدول'], ['lines', 'اسطر']]))}${fld('عدد الاعمدة', inp('info.columns', 'number', 'min="1" max="4"'))}</div>
+                <table class="list fields-tbl"><thead><tr><th>اظهار</th><th>الحقل</th><th>العنوان المطبوع</th><th>الترتيب</th></tr></thead><tbody>
+                ${(t.info.fields || []).map((x, i) => `<tr data-i="${i}"><td><input type="checkbox" class="f-show" ${x.show ? 'checked' : ''}></td><td class="muted tiny">${esc(RW_Templates.FIELDS[x.key] || x.key)}</td>
+                  <td><input class="f-label" value="${esc(x.label)}"></td><td class="actions-cell"><button type="button" class="btn tiny ghost f-up" ${i ? '' : 'disabled'}>▲</button><button type="button" class="btn tiny ghost f-down">▼</button><button type="button" class="btn tiny ghost f-rm" title="ازالة">✕</button></td></tr>`).join('')}
+                </tbody></table>
+                <div class="row" style="margin-top:6px"><select id="f-add"><option value="">＋ اضافة حقل…</option>${Object.entries(RW_Templates.FIELDS).filter(([k]) => !usedKeys.has(k)).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></div>
+              </details>
+              ${isRep ? `<details open class="card"><summary>نص التقرير</summary><div class="grid g3">
+                ${fld('الخط', sel('body.font', RW_Templates.FONTS.map(x => [x, x])))}${fld('الحجم px', inp('body.size', 'number', 'min="8" max="30" step="0.5"'))}${fld('تباعد الاسطر', inp('body.lineHeight', 'number', 'min="1" max="3" step="0.05"'))}
+              </div></details>
+              <details open class="card"><summary>صور الفحص</summary><div class="grid g3">
+                ${fld('طباعة الصور مع التقرير', inp('images.show', 'checkbox'))}${fld('عدد الصور في السطر', inp('images.perRow', 'number', 'min="1" max="4"'))}${fld('اقصى ارتفاع للصورة mm', inp('images.maxHeightMm', 'number', 'min="20" max="250"'))}
+                ${fld('اظهار وصف الصورة', inp('images.captions', 'checkbox'))}${fld('عنوان قسم الصور', inp('images.title'))}
+              </div></details>` : `<details open class="card"><summary>عبارة اسفل الوصل</summary><div class="grid g3">
+                ${fld('اظهار', inp('thanks.show', 'checkbox'))}${fld('النص ({thanks} = العبارة من الاعدادات)', inp('thanks.text'), 'wide')}</div></details>`}
+              <details open class="card"><summary>التوقيع</summary><div class="grid g3">
+                ${fld('اظهار التوقيع', inp('signature.show', 'checkbox'))}
+                ${fld('مصدر التوقيع', sel('signature.mode', SIGN_MODES), 'wide')}
+                ${fld('عنوان فوق التوقيع', inp('signature.label'))}
+                ${fld('الاسم (عند عدم وجود توقيع للطبيب)', inp('signature.name'))}${fld('الصفة', inp('signature.title'))}
+                ${fld('صورة التوقيع الثابتة', imgCtl('signature.image', 'لا توجد'), 'wide')}
+                ${fld('اظهار تاريخ ووقت التوقيع', inp('signature.showDate', 'checkbox'))}${fld('المحاذاة', sel('signature.align', [['right', 'يمين'], ['center', 'وسط'], ['left', 'يسار']]))}
+              </div></details>
+              <details class="card"><summary>الالوان والخط العام</summary><div class="grid g3">
+                ${fld('اللون الرئيسي', inp('theme.accent', 'color'))}${fld('خلفية العناوين', inp('theme.labelBg', 'color'))}${fld('لون الحدود', inp('theme.border', 'color'))}
+                ${fld('لون النص', inp('theme.text', 'color'))}${fld('الخط', sel('theme.font', RW_Templates.FONTS.map(x => [x, x])))}${fld('الحجم px', inp('theme.size', 'number', 'min="8" max="24" step="0.5"'))}
+              </div></details>
+              <details class="card"><summary>التذييل (اسفل الورقة)</summary><div class="grid g3">
+                ${fld('النوع', sel('footer.mode', [['image', 'صورة تذييل'], ['text', 'نص'], ['none', 'بدون']]))}${fld('ارتفاع التذييل mm', inp('footer.heightMm', 'number', 'min="0" max="60"'))}
+                ${fld('صورة التذييل', imgCtl('footer.image', 'صورة المستشفى الافتراضية'), 'wide')}${fld('نص التذييل', inp('footer.text'), 'wide')}
+              </div></details>
+              <details class="card"><summary>علامة مائية و CSS متقدم</summary><div class="grid g3">
+                ${fld('نص العلامة المائية', inp('watermark.text'))}${fld('الشفافية', inp('watermark.opacity', 'number', 'min="0" max="0.5" step="0.01"'))}
+                ${fld('CSS متقدم (اختياري) — مثال: .doc .rtxt { color: #222 }', `<textarea data-p="customCss" class="code" rows="5">${esc(t.customCss || '')}</textarea>`, 'wide')}
+              </div></details>
+            </form>
+            <div class="tpl-preview card"><div class="row"><b>معاينة مباشرة</b><span class="spacer"></span><span class="muted tiny">${sample.PName ? esc(sample.PName) : ''}</span></div><div id="t-pv"></div></div>
+          </div>
+        </section>
+      </div>`;
+
+    const markDirty = () => { dirty = true; $('#t-dirty').textContent = 'تغييرات غير محفوظة'; S.dirtyGuard = () => dirty; };
+    let pvT = null;
+    const preview = () => { clearTimeout(pvT); pvT = setTimeout(async () => {
+      const r = RW_Templates.render(t, sample, await tplCtx(sample, { preview: true, attachments: isRep ? demoPhotos : [] }));
+      $('#t-pv').innerHTML = sheetHTML(r); fitSheet($('#t-pv'));
+    }, 150); };
+    const rerender = () => { S.dirtyGuard = null; const keep = JSON.parse(JSON.stringify(t)); const wasDirty = dirty; routes.templates._draft = { id: t.id, t: keep, dirty: wasDirty }; routes.templates(t.id); };
+    if (routes.templates._draft && routes.templates._draft.id === t.id) { t = routes.templates._draft.t; if (routes.templates._draft.dirty) markDirty(); routes.templates._draft = null; $('#t-name').value = t.name; }
+    else routes.templates._draft = null;
+
+    $('#tf').addEventListener('input', e => {
+      const el = e.target; if (!el.dataset.p) return;
+      const v = el.type === 'checkbox' ? el.checked : el.type === 'number' ? (el.value === '' ? 0 : +el.value) : el.value;
+      setPath(t, el.dataset.p, v); markDirty(); preview();
+    });
+    $('#tf').addEventListener('change', e => { if (e.target.tagName === 'SELECT' && e.target.dataset.p) { setPath(t, e.target.dataset.p, e.target.value); markDirty(); preview(); } });
+    $('#t-name').oninput = e => { t.name = e.target.value; markDirty(); };
+    // fields table
+    const ft = $('.fields-tbl');
+    ft.addEventListener('input', e => { const tr = e.target.closest('tr[data-i]'); if (!tr) return; const x = t.info.fields[+tr.dataset.i]; if (e.target.classList.contains('f-label')) x.label = e.target.value; if (e.target.classList.contains('f-show')) x.show = e.target.checked; markDirty(); preview(); });
+    ft.addEventListener('click', e => {
+      const tr = e.target.closest('tr[data-i]'); if (!tr) return; const i = +tr.dataset.i; const L = t.info.fields;
+      if (e.target.closest('.f-up') && i > 0) [L[i - 1], L[i]] = [L[i], L[i - 1]];
+      else if (e.target.closest('.f-down') && i < L.length - 1) [L[i + 1], L[i]] = [L[i], L[i + 1]];
+      else if (e.target.closest('.f-rm')) L.splice(i, 1); else return;
+      markDirty(); rerender();
+    });
+    $('#f-add').onchange = e => { if (!e.target.value) return; t.info.fields.push({ key: e.target.value, label: RW_Templates.FIELDS[e.target.value], show: true }); markDirty(); rerender(); };
+    // images
+    $$('[data-img]').forEach(inpEl => { inpEl.onchange = async e => {
+      const file = e.target.files[0]; if (!file) return;
+      const isSig = inpEl.dataset.img === 'signature.image';
+      const { dataUrl } = await fileToDataUrl(file, isSig ? { max: 700, type: 'image/png', limit: 300000 } : { max: 2000, quality: 0.85, limit: 450000 });
+      setPath(t, inpEl.dataset.img, dataUrl); markDirty(); rerender();
+    }; });
+    $$('[data-imgclear]').forEach(b => { b.onclick = () => { setPath(t, b.dataset.imgclear, ''); markDirty(); rerender(); }; });
+    $$('[data-draw]').forEach(b => { b.onclick = async () => { const img = await signaturePad({ title: 'رسم توقيع ثابت للقالب' }); if (img) { setPath(t, b.dataset.draw, img); if (t.signature.mode === 'text') t.signature.mode = 'template'; markDirty(); rerender(); } }; });
+    // actions
+    $('#t-save').onclick = async () => { await saveTemplate(t); dirty = false; S.dirtyGuard = null; toast('تم حفظ القالب'); routes.templates(t.id); };
+    const tdef = $('#t-default'); if (tdef) tdef.onclick = async () => { if (dirty) await saveTemplate(t); await saveSetting('activeTemplates', { ...act, [t.type]: t.id }); dirty = false; S.dirtyGuard = null; toast('صار هذا القالب الافتراضي للطباعة'); routes.templates(t.id); };
+    $('#t-dup').onclick = async () => { const n = { ...JSON.parse(JSON.stringify(t)), id: 'u' + Date.now().toString(36), name: t.name + ' (نسخة)', builtin: false }; delete n.modified; await saveTemplate(n); S.dirtyGuard = null; toast('تم انشاء نسخة جديدة'); go('templates/' + n.id); };
+    const newTpl = async type => { const n = { ...RW_Templates.base(type), ...JSON.parse(JSON.stringify(activeTpl(type))), id: 'u' + Date.now().toString(36), name: type === 'report' ? 'قالب تقرير جديد' : 'قالب وصل جديد', builtin: false }; delete n.modified; await saveTemplate(n); S.dirtyGuard = null; go('templates/' + n.id); };
+    $('#t-new-r').onclick = () => newTpl('report'); $('#t-new-i').onclick = () => newTpl('invoice');
+    const tdel = $('#t-del'); if (tdel) tdel.onclick = async () => {
+      const ok = await showModal({ title: 'حذف القالب', message: `حذف «${t.name}» نهائياً؟`, confirmText: 'حذف', danger: true }); if (!ok) return;
+      await deleteTemplate(t.id);
+      if (act[t.type] === t.id) await saveSetting('activeTemplates', { ...act, [t.type]: DEFAULT_TPL[t.type] });
+      S.dirtyGuard = null; toast('تم حذف القالب'); go('templates');
+    };
+    const tres = $('#t-restore'); if (tres) tres.onclick = async () => { const ok = await showModal({ title: 'استعادة القالب الاصلي', message: 'سيتم الغاء كل التعديلات على هذا القالب المدمج.', confirmText: 'استعادة', danger: true }); if (!ok) return; await deleteTemplate(t.id); S.dirtyGuard = null; toast('تمت الاستعادة'); routes.templates(t.id); };
+    $('#t-exp').onclick = () => { const x = JSON.parse(JSON.stringify(t)); delete x.modified; download(`template_${RW_PDF.safeName(t.name)}.json`, JSON.stringify({ app: 'report-writer-template', version: 1, template: x }, null, 1), 'application/json'); };
+    $('#t-imp').onchange = async e => {
+      const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+      try {
+        const data = JSON.parse(await file.text()); const x = data.template || data;
+        if (!x || !['report', 'invoice'].includes(x.type)) throw new Error('ملف قالب غير صالح');
+        const n = RW_Templates.normalize({ ...x, id: 'u' + Date.now().toString(36), builtin: false, name: (x.name || 'قالب') + ' (مستورد)' });
+        await saveTemplate(n); toast('تم استيراد القالب'); go('templates/' + n.id);
+      } catch (err) { toast(errMsg(err), 'err'); }
+    };
+    $('#t-test').onclick = async () => {
+      const r = RW_Templates.render(t, sample, await tplCtx(sample, { attachments: isRep ? demoPhotos : [] }));
+      printDoc(r.html, pageCssOf(t));
+    };
+    preview();
+  };
+
+  /* ================= My signature (every role) ================= */
+  routes.signature = async function () {
+    const u = await DB.get('users', S.user.UserName);
+    let img = u.SignatureImg || '';
+    const folder = await DB.get('localFiles', 'pdfFolder');
+    view().innerHTML = `
+      <div class="page-head"><h1>${ICO.pen} توقيعي واعدادات PDF</h1></div>
+      <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">
+        <div class="card">
+          <h2>توقيعي على التقارير</h2>
+          <div class="field"><label>الاسم كما يظهر في التقرير</label><input id="sg-name" class="ltr" value="${esc(u.DisplayName || '')}" placeholder="Dr. ..."></div>
+          <div class="field"><label>الصفة (سطر او اكثر)</label><textarea id="sg-title" class="ltr" rows="2" placeholder="Specialist Radiologist">${esc(u.SignTitle || '')}</textarea></div>
+          <label>صورة التوقيع</label>
+          <div class="sig-box" id="sg-img">${img ? `<img src="${img}" alt="التوقيع">` : '<span class="muted">لا يوجد توقيع محفوظ</span>'}</div>
+          <div class="actions">
+            <button class="btn ghost" id="sg-draw">✍ رسم التوقيع</button>
+            <label class="btn ghost">📁 رفع صورة توقيع<input type="file" id="sg-up" accept="image/*" hidden></label>
+            <button class="btn ghost" id="sg-clear">ازالة الصورة</button>
+            <span class="spacer"></span><button class="btn" id="sg-save">${ICO.check} حفظ</button>
+          </div>
+          <p class="muted tiny">يظهر هذا التوقيع تلقائياً على التقارير التي تكتبها (في القوالب التي مصدر توقيعها «توقيع الطبيب»). ويمكن ايضاً التوقيع المباشر على اي تقرير من زر «✍ توقيع مباشر» في شاشة التقرير.</p>
+        </div>
+        <div class="card">
+          <h2>حفظ التقارير PDF على هذا الحاسوب</h2>
+          <div class="kv"><span>مجلد الحفظ الحالي</span><b>${folder ? esc(folder.name) : 'غير محدد (تحفظ في مجلد التنزيلات)'}</b></div>
+          <div class="actions"><button class="btn ghost" id="pf-pick" ${RW_PDF.canPickFolder() ? '' : 'disabled'}>📁 اختيار / تغيير المجلد</button>${folder ? '<button class="btn ghost" id="pf-clear">الغاء المجلد</button>' : ''}</div>
+          <p class="muted tiny">${RW_PDF.canPickFolder() ? 'تحفظ التقارير داخل المجلد في مجلد فرعي لكل شهر (مثل 2026-12). اختيار المجلد خاص بهذا الحاسوب.' : 'هذا المتصفح لا يدعم اختيار مجلد؛ استخدم Chrome او Edge على Windows لحفظ مباشر في مجلد. ستنزل الملفات في مجلد التنزيلات.'}</p>
+        </div>
+      </div>`;
+    const show = () => { $('#sg-img').innerHTML = img ? `<img src="${img}" alt="التوقيع">` : '<span class="muted">لا يوجد توقيع محفوظ</span>'; };
+    $('#sg-draw').onclick = async () => { const d = await signaturePad({ title: 'ارسم توقيعك', hint: 'استخدم الفأرة او القلم او الاصبع' }); if (d) { img = d; show(); } };
+    $('#sg-up').onchange = async e => { const f = e.target.files[0]; if (!f) return; img = (await fileToDataUrl(f, { max: 700, type: 'image/png', limit: 300000 })).dataUrl; show(); };
+    $('#sg-clear').onclick = () => { img = ''; show(); };
+    $('#sg-save').onclick = async () => {
+      const rec = await DB.get('users', S.user.UserName);
+      rec.DisplayName = $('#sg-name').value.trim(); rec.SignTitle = $('#sg-title').value.trim(); rec.SignatureImg = img;
+      await DB.put('users', rec); toast('تم حفظ التوقيع');
+    };
+    const pk = $('#pf-pick'); if (pk) pk.onclick = async () => { if (await chooseFolder()) routes.signature(); };
+    const pc = $('#pf-clear'); if (pc) pc.onclick = async () => { await DB.del('localFiles', 'pdfFolder'); routes.signature(); };
+  };
 
   /* ================= Change Password ================= */
   routes.password = function () {
@@ -2441,9 +2777,10 @@
       ['activity', 'سجل التدقيق'],
       ['dictionary', 'القاموس الطبي'],
       ['settings', 'الاعدادات والقوائم'],
-      ['firebase', 'Firebase'],
+      ...(canSeeServer() ? [['firebase', 'Firebase والمزامنة']] : []),
       ['backup', 'النسخ الاحتياطي'],
     ];
+    if (tab === 'firebase' && !canSeeServer()) { toast('اعدادات الخادم متاحة لحساب خدمة النظام فقط', 'err'); location.replace('#admin/users'); return; }
     view().innerHTML = `
       <div class="page-head"><h1>ادوات النظام</h1></div>
       <div class="tabs">${tabs.map(([k, t]) => `<a href="#admin/${k}" class="${k === tab ? 'active' : ''}">${t}</a>`).join('')}</div>
@@ -2454,7 +2791,12 @@
   const adminTabs = {
     async users(el) {
       const users = await DB.all('users');
+      const svc = isService();
+      const roleOpts = sel => ['Member', 'Admin', ...(svc ? ['Service'] : [])].map(r => `<option value="${r}" ${r === sel ? 'selected' : ''}>${ROLE_AR[r]}</option>`).join('');
+      const locked = u => u.Role === 'Service' && !svc;   // managers cannot touch service accounts
       el.innerHTML = `
+        ${!S.hasService ? `<div class="alert warn"><div><b>لا يوجد حساب «خدمة النظام» بعد.</b> انشئ حساباً للمسؤول التقني — بعده لن يظهر للمدير اعدادات Firebase والخادم.
+          <form id="svc-add" class="row" style="margin-top:8px"><input name="u" placeholder="اسم حساب الخدمة" required maxlength="20"><input name="p" type="password" placeholder="كلمة السر" required autocomplete="new-password"><button class="btn small">انشاء حساب خدمة النظام</button></form></div></div>` : ''}
         <form id="add" class="card">
           <h2>اضافة مستخدم جديد</h2>
           <div class="grid">
@@ -2463,63 +2805,82 @@
               <div class="pw-wrap"><input name="p" type="password" required autocomplete="new-password">
               <button type="button" class="pw-toggle">${ICO.eye}</button></div>
             </div>
-            <div class="field"><label>الصلاحية</label><select name="r"><option value="Member">Member - مستخدم</option><option value="Admin">Admin - مدير</option></select></div>
+            <div class="field"><label>الصلاحية</label><select name="r">${roleOpts('Member')}</select></div>
+            <div class="field"><label>الاسم في التوقيع (اختياري)</label><input name="dn" class="ltr" placeholder="Dr. ..."></div>
+            <div class="field"><label>الصفة في التوقيع (اختياري)</label><input name="tt" class="ltr" placeholder="Specialist Radiologist"></div>
           </div>
+          <p class="muted tiny"><b>خدمة النظام</b>: كل شيء بما فيه Firebase والخادم. <b>مدير</b>: كل شيء عدا اعدادات الخادم. <b>مستخدم</b>: تسجيل المرضى، البحث في التقارير وكتابتها فقط.</p>
           <div class="actions"><button class="btn">اضافة مستخدم</button></div>
         </form>
-        <div class="table-wrap"><table class="list"><thead><tr><th>اسم المستخدم</th><th>الصلاحية</th><th>الاجراءات</th></tr></thead><tbody>
+        <div class="table-wrap"><table class="list"><thead><tr><th>اسم المستخدم</th><th>الاسم في التوقيع</th><th>الصلاحية</th><th>التوقيع</th><th>الاجراءات</th></tr></thead><tbody>
         ${users.map(u => `<tr>
           <td><b>${esc(u.UserName)}</b></td>
-          <td><span class="badge ${u.Role === 'Admin' ? 'fb' : 'local'}">${u.Role === 'Admin' ? 'مدير (Admin)' : 'مستخدم (Member)'}</span></td>
-          <td class="actions-cell">
+          <td class="ltr-inline">${esc(u.DisplayName || '')}<br><small class="muted">${esc(u.SignTitle || '')}</small></td>
+          <td>${locked(u) ? `<span class="badge fb">${ROLE_AR[u.Role]}</span>` : `<select data-role="${esc(u.UserName)}" ${u.UserName === S.user.UserName ? 'disabled' : ''}>${roleOpts(u.Role)}</select>`}</td>
+          <td>${u.SignatureImg ? `<img src="${u.SignatureImg}" alt="" style="max-height:28px;background:#fff">` : '<span class="muted tiny">—</span>'}</td>
+          <td class="actions-cell">${locked(u) ? '<span class="muted tiny">حساب خدمة — للقراءة فقط</span>' : `
             <button class="btn small ghost" data-reset="${esc(u.UserName)}">تعيين كلمة سر</button>
-            <button class="btn small ghost" data-role="${esc(u.UserName)}">${u.Role === 'Admin' ? 'جعله مستخدم' : 'جعله مدير'}</button>
-            ${u.UserName !== S.user.UserName ? `<button class="btn small red" data-del="${esc(u.UserName)}">حذف</button>` : ''}
+            <button class="btn small ghost" data-name="${esc(u.UserName)}">الاسم والصفة</button>
+            ${u.UserName !== S.user.UserName ? `<button class="btn small red" data-del="${esc(u.UserName)}">حذف</button>` : ''}`}
           </td>
         </tr>`).join('')}
         </tbody></table></div>`;
+      const sa = $('#svc-add', el);
+      if (sa) sa.onsubmit = async e => {
+        e.preventDefault(); const f = e.target; const u = f.u.value.trim();
+        if (await DB.get('users', u)) return toast('الاسم مستخدم مسبقاً', 'err');
+        await DB.put('users', { UserName: u, PassHash: await hashPw(u, f.p.value), Role: 'Service' });
+        await Acct.log({ user: S.user.UserName, action: 'User changed', description: `انشاء حساب خدمة النظام ${u}` });
+        toast('تم انشاء حساب خدمة النظام. اعدادات الخادم صارت متاحة له فقط.'); S.hasService = true; render();
+      };
       $('#add', el).onsubmit = async e => {
         e.preventDefault(); const f = e.target; const u = f.u.value.trim();
         if (await DB.get('users', u)) return toast('المستخدم موجود مسبقا', 'err');
-        await DB.put('users', { UserName: u, PassHash: await hashPw(u, f.p.value), Role: f.r.value });
+        if (f.r.value === 'Service' && !svc) return toast('لا يمكن انشاء حساب خدمة', 'err');
+        await DB.put('users', { UserName: u, PassHash: await hashPw(u, f.p.value), Role: f.r.value, DisplayName: f.dn.value.trim(), SignTitle: f.tt.value.trim() });
+        await Acct.log({ user: S.user.UserName, action: 'User changed', description: `اضافة ${u} (${ROLE_AR[f.r.value]})` });
         toast('تمت اضافة المستخدم'); routes.admin('users');
       };
+      const guard = async name => { const u = await DB.get('users', name); if (!u || locked(u)) { toast('غير مسموح', 'err'); return null; } return u; };
       $$('[data-reset]', el).forEach(b => {
         b.onclick = async () => {
-          const p = await showModal({
-            title: `تعيين كلمة سر لـ ${b.dataset.reset}`,
-            input: { label: 'كلمة السر الجديدة', type: 'password' },
-            confirmText: 'حفظ',
-          });
+          const p = await showModal({ title: `تعيين كلمة سر لـ ${b.dataset.reset}`, input: { label: 'كلمة السر الجديدة', type: 'password' }, confirmText: 'حفظ' });
           if (!p) return;
-          const u = await DB.get('users', b.dataset.reset);
+          const u = await guard(b.dataset.reset); if (!u) return;
           u.PassHash = await hashPw(u.UserName, p);
           await DB.put('users', u);
           toast('تم تحديث كلمة السر');
         };
       });
-      $$('[data-role]', el).forEach(b => {
+      $$('[data-name]', el).forEach(b => {
         b.onclick = async () => {
-          const u = await DB.get('users', b.dataset.role);
-          if (u.UserName === S.user.UserName && u.Role === 'Admin') return toast('لا يمكنك ازالة صلاحية المدير عن نفسك', 'err');
-          u.Role = u.Role === 'Admin' ? 'Member' : 'Admin';
+          const u = await guard(b.dataset.name); if (!u) return;
+          const dn = await showModal({ title: 'الاسم الذي يظهر في التوقيع', input: { label: 'الاسم', value: u.DisplayName || '' }, confirmText: 'التالي' });
+          if (dn == null) return;
+          const tt = await showModal({ title: 'الصفة تحت الاسم', input: { label: 'الصفة', value: u.SignTitle || '' }, confirmText: 'حفظ' });
+          if (tt == null) return;
+          u.DisplayName = dn.trim(); u.SignTitle = tt.trim(); await DB.put('users', u); toast('تم الحفظ'); routes.admin('users');
+        };
+      });
+      $$('select[data-role]', el).forEach(sel => {
+        sel.onchange = async () => {
+          const u = await guard(sel.dataset.role); if (!u) return;
+          if (sel.value === 'Service' && !svc) return toast('غير مسموح', 'err');
+          const old = u.Role; u.Role = sel.value;
           await DB.put('users', u);
-          toast('تم تحديث الصلاحية');
-          routes.admin('users');
+          await Acct.log({ user: S.user.UserName, action: 'User changed', description: `${u.UserName}: ${ROLE_AR[old]} ← ${ROLE_AR[u.Role]}` });
+          toast('تم تحديث الصلاحية'); routes.admin('users');
         };
       });
       $$('[data-del]', el).forEach(b => {
         b.onclick = async () => {
-          const ok = await showModal({
-            title: 'حذف مستخدم',
-            message: `هل تريد حذف المستخدم "${b.dataset.del}"؟`,
-            confirmText: 'حذف',
-            danger: true,
-          });
+          const ok = await showModal({ title: 'حذف مستخدم', message: `هل تريد حذف المستخدم "${b.dataset.del}"؟`, confirmText: 'حذف', danger: true });
           if (!ok) return;
+          const u = await guard(b.dataset.del); if (!u) return;
+          if (u.Role === 'Service' && (await DB.all('users')).filter(x => x.Role === 'Service').length === 1) return toast('لا يمكن حذف آخر حساب خدمة نظام', 'err');
           await DB.del('users', b.dataset.del);
-          toast('تم حذف المستخدم');
-          routes.admin('users');
+          await Acct.log({ user: S.user.UserName, action: 'User changed', description: `حذف ${u.UserName}` });
+          toast('تم حذف المستخدم'); routes.admin('users');
         };
       });
     },
@@ -2744,6 +3105,11 @@
           <label class="chk"><input type="checkbox" name="trackPayments" ${st.trackPayments ? 'checked' : ''}> تسجيل المبالغ المستلمة فعلياً (الدفعات والمتبقي)</label>
           <label class="chk"><input type="checkbox" name="allowReportsInClosedPeriod" ${st.allowReportsInClosedPeriod !== false ? 'checked' : ''}> السماح باكمال نص التقارير في الاشهر المغلقة</label>
         </div></div>
+        <div class="card"><h2>PDF والارسال للمريض</h2><div class="grid">
+          <div class="field wide"><label>نص رسالة الارسال ({name} {exam} {date} {doctor} {signer} {hospital} {number})</label><textarea name="waMessage" rows="5">${esc(st.waMessage)}</textarea></div>
+          <label class="chk"><input type="checkbox" name="autoPdfOnPrint" ${st.autoPdfOnPrint ? 'checked' : ''}> حفظ نسخة PDF تلقائياً في مجلد الحاسوب عند طباعة كل تقرير</label>
+          <a class="btn small ghost" href="#signature">اختيار مجلد الحفظ وتوقيعي</a>
+        </div></div>
         <div class="card"><h2>الأرشيف والنسخ الاحتياطي</h2><div class="grid">
           <div class="field"><label>عدد النسخ الاحتياطية المحفوظة داخل المتصفح</label><input name="keepBackups" type="number" min="3" max="200" value="${esc(st.keepBackups)}"></div>
           <div class="field"><label>فاصل ملفات CSV</label><select name="csvDelimiter"><option value="," ${st.csvDelimiter !== ';' ? 'selected' : ''}>فاصلة ,</option><option value=";" ${st.csvDelimiter === ';' ? 'selected' : ''}>فاصلة منقوطة ;</option></select></div>
@@ -2754,9 +3120,9 @@
       </form>`;
       $('#sf2').onsubmit = async e => {
         e.preventDefault(); const f = e.target;
-        for (const k of ['hospitalName', 'hospitalUnit', 'editorFont', 'editorLang', 'editorLayout', 'csvDelimiter']) await saveSetting(k, f[k].value);
+        for (const k of ['hospitalName', 'hospitalUnit', 'editorFont', 'editorLang', 'editorLayout', 'csvDelimiter', 'waMessage']) await saveSetting(k, f[k].value);
         for (const k of ['editorFontSize', 'autosaveSec', 'minReportWords', 'keepBackups']) await saveSetting(k, Number(f[k].value) || 0);
-        for (const k of ['spellcheck', 'browserSpellcheck', 'qualityBeforePrint', 'pageNumbers', 'trackPayments', 'allowReportsInClosedPeriod', 'autoDownloadBackupOnClose']) await saveSetting(k, f[k].checked);
+        for (const k of ['spellcheck', 'browserSpellcheck', 'qualityBeforePrint', 'pageNumbers', 'trackPayments', 'allowReportsInClosedPeriod', 'autoDownloadBackupOnClose', 'autoPdfOnPrint']) await saveSetting(k, f[k].checked);
         toast('تم حفظ الاعدادات بنجاح');
       };
       $('#sf').onsubmit = async e => {
@@ -3078,50 +3444,177 @@ service cloud.firestore {
     window.print();
   }
 
-  function infoTable(p) {
-    return `<table class="info">
-      <tr><td class="k">اسم المريض</td><td>${esc(p.PName)}</td><td class="k">العمر</td><td>${esc(p.PAGE)}</td><td class="k">التاريخ</td><td>${fmtDate(p.DT)}</td></tr>
-      <tr><td class="k">اسم الطبيب</td><td>${esc(p.Dname)}</td><td class="k">نوع الفحص</td><td>${esc(p.TestType)} - ${esc(p.Contrast)}</td><td class="k">التسلسل</td><td>${esc(p.PID)}</td></tr>
-    </table>`;
-  }
-
-  function reportHTML(p) {
-    return `<div class="doc report">
-      <img class="hdr" src="${IMG.header}" alt="">
-      ${infoTable(p)}
-      <div class="body-pad"><div class="rtxt" style="font-family:'${esc(S.settings.editorFont || 'Times New Roman')}';font-size:${Math.round((+S.settings.editorFontSize || 16) * 0.9 * 10) / 10}px">${sanitize(p.RTXT)}</div>
-      <div class="sign">${esc(S.settings.signature).replace(/\n/g, '<br>')}</div></div>
-      <img class="ftr" src="${IMG.footer}" alt="">
-    </div>`;
-  }
+  /* ================= Print templates (designer: #templates) ================= */
   const pageNumberCss = () => (S.settings.pageNumbers !== false ? '@bottom-center { content: counter(page) " / " counter(pages); font: 9pt Tahoma, Arial, sans-serif; color: #555; }' : '');
-  const printReport = p => printDoc(reportHTML(p), `@page { size: A4; margin: 8mm 8mm 10mm 8mm; ${pageNumberCss()} }`);
-
-  function receiptHTML(p) {
-    const st = S.settings;
-    const html = `<div class="doc receipt-doc">
-      <img class="hdr" src="${IMG.header}" alt="">
-      <div class="receipt-title">وصل تسجيل المريض</div>
-      <table class="info receipt">
-        <tr><td class="k">الرقم الشهري</td><td><b class="big-no">${esc(p.MonthlyNumber ?? '-')}</b> <small>(${esc(p.PeriodKey ? Acct.periodName(p.PeriodKey) : '')})</small></td><td class="k">التسلسل</td><td><b>${esc(p.PID)}</b></td></tr>
-        <tr><td class="k">التاريخ</td><td colspan="3">${fmtDate(p.DT)} ${p.CreatedAt ? new Date(p.CreatedAt).toTimeString().slice(0, 5) : ''}</td></tr>
-        <tr><td class="k">اسم المريض</td><td>${esc(p.PName)}</td><td class="k">العمر</td><td>${esc(p.PAGE)}</td></tr>
-        <tr><td class="k">اسم الطبيب</td><td>${esc(p.Dname)}</td><td class="k">رقم الهاتف</td><td dir="ltr" style="text-align:right">${esc(p.PHONE)}</td></tr>
-        <tr><td class="k">نوع الفحص</td><td>${esc(p.TestType)}</td><td class="k">الصبغة</td><td>${esc(contrastLabel(p.Contrast))}</td></tr>
-        <tr><td class="k">المبلغ</td><td><b>${esc(p.PRICE)} ${esc(st.currency)}</b>${st.trackPayments && p.PAID !== '' && p.PAID != null ? ` <small>(المستلم ${esc(p.PAID)})</small>` : ''}</td><td class="k">المستخدم</td><td>${esc(p.NUSER)}</td></tr>
-        ${p.Notess ? `<tr><td class="k">الملاحظات</td><td colspan="3">${esc(p.Notess)}</td></tr>` : ''}
-      </table>
-      <div class="thanks">${esc(st.receiptThanks)}</div>
-      <img class="ftr" src="${IMG.footer}" alt="">
-    </div>`;
-    return html;
+  const storedTemplates = () => Object.keys(S.settings).filter(k => k.startsWith('tpl:') && S.settings[k]).map(k => S.settings[k]);
+  const tplList = () => RW_Templates.list(storedTemplates());
+  const DEFAULT_TPL = { report: 'rpt-shifa', invoice: 'inv-a5' };
+  function activeTpl(type, id) {
+    const l = tplList().filter(t => t.type === type);
+    const want = id || (S.settings.activeTemplates || {})[type] || DEFAULT_TPL[type];
+    return l.find(t => t.id === want) || l.find(t => t.id === DEFAULT_TPL[type]) || l[0];
   }
-  const RECEIPT_PAGE = '@page { size: A5 portrait; margin: 6mm; }';
-  const printReceipt = p => printDoc(receiptHTML(p), RECEIPT_PAGE);
-  const printAllReceipts = rows => {
+  const tplOptions = (type, sel) => tplList().filter(t => t.type === type).map(t => `<option value="${esc(t.id)}" ${t.id === sel ? 'selected' : ''}>${esc(t.name)}</option>`).join('');
+  const photosFor = async pid => (await DB.byPrefix('attachments', `${pid}-`)).sort((a, b) => String(a.CreatedAt).localeCompare(String(b.CreatedAt)));
+  /** who signs this report: live signature on the record, else the writing doctor's saved signature, else the default text */
+  async function signCtx(p) {
+    const at = p.SignedAt || (p.PRINTDATE ? `${fmtDate(p.PRINTDATE)} ${(p.PRINTTIME || '').slice(0, 5)}` : `${fmtDate(today())} ${nowTime().slice(0, 5)}`);
+    if (p.SignatureImg) return { name: p.SignerName || '', title: p.SignerTitle || '', image: p.SignatureImg, at };
+    const who = p.SignedBy || p.ReportBy || p.UpdatedBy || (S.user && S.user.UserName);
+    const u = who ? await DB.get('users', who) : null;
+    const def = String(S.settings.signature || '').split('\n');
+    const own = !!(u && u.DisplayName);
+    return { name: own ? u.DisplayName : (def[0] || ''), title: own ? (u.SignTitle || '') : def.slice(1).join('\n'), image: (u && u.SignatureImg) || '', at };
+  }
+  async function tplCtx(p, extra = {}) {
+    return {
+      esc, sanitize, fmtDate, money, currency: S.settings.currency, periodName: Acct.periodName, contrastLabel, images: IMG,
+      vars: { hospital: S.settings.hospitalName, unit: S.settings.hospitalUnit, thanks: S.settings.receiptThanks },
+      sign: extra.sign || await signCtx(p),
+      attachments: (extra.noPhotos ? [] : (extra.attachments || (await photosFor(p.PID)).filter(x => x.Print !== false)))
+        .map(a => ({ dataUrl: a.dataUrl, caption: a.Caption != null ? a.Caption : a.caption })),
+      now: `${fmtDate(today())} ${nowTime().slice(0, 5)}`, ...extra,
+    };
+  }
+  async function reportDoc(p, opts = {}) { return RW_Templates.render(opts.tpl || activeTpl('report', opts.tplId), p, await tplCtx(p, opts)); }
+  async function invoiceDoc(p, opts = {}) { return RW_Templates.render(opts.tpl || activeTpl('invoice', opts.tplId), p, await tplCtx(p, { ...opts, noPhotos: true })); }
+  const pageCssOf = tpl => RW_Templates.pageCss(tpl, { pageNumbers: S.settings.pageNumbers !== false });
+  async function printReport(p, tplId) { const r = await reportDoc(p, { tplId }); return printDoc(r.html, pageCssOf(r.tpl)); }
+  async function printReceipt(p, tplId) { const r = await invoiceDoc(p, { tplId }); return printDoc(r.html, pageCssOf(r.tpl)); }
+  async function printAllReceipts(rows) {
     if (!rows.length) return toast('لا توجد سجلات', 'err');
-    return printDoc(rows.map(receiptHTML).join('<div class="page-break"></div>'), RECEIPT_PAGE);
-  };
+    const docs = []; let tpl;
+    for (const p of rows) { const r = await invoiceDoc(p); tpl = r.tpl; docs.push(r.html); }
+    return printDoc(docs.join('<div class="page-break"></div>'), pageCssOf(tpl));
+  }
+  /** on-screen sheet with the template's paper size and margins, scaled to its box */
+  function sheetHTML(r) {
+    const { w, h } = r.paper, m = r.tpl.page.margin;
+    return `<div class="sheet tpl-sheet" style="width:${w}mm;min-height:${r.tpl.page.size === '80mm' ? 100 : h}mm;padding:${m.top}mm ${m.right}mm ${m.bottom}mm ${m.left}mm">${r.html}</div>`;
+  }
+  const fitSheet = box => { const sh = $('.sheet', box); if (!sh || !box.clientWidth) return; sh.style.zoom = 1; sh.style.zoom = Math.min(1, (box.clientWidth - 4) / sh.offsetWidth).toFixed(3); };
+
+  /* ================= PDF, folder on the computer, sending to the patient ================= */
+  async function pdfFolder() { const r = await DB.get('localFiles', 'pdfFolder'); return r && r.handle; }
+  async function chooseFolder() {
+    if (!RW_PDF.canPickFolder()) { toast('هذا المتصفح لا يدعم اختيار مجلد — ستحفظ الملفات في مجلد التنزيلات. استخدم Chrome او Edge على الحاسوب.', 'err'); return null; }
+    try {
+      const h = await window.showDirectoryPicker({ id: 'rw-reports', mode: 'readwrite' });
+      await DB.put('localFiles', { key: 'pdfFolder', handle: h, name: h.name, at: new Date().toISOString() });
+      toast(`مجلد حفظ التقارير: ${h.name}`); return h;
+    } catch (e) { if (e.name !== 'AbortError') toast(errMsg(e), 'err'); return null; }
+  }
+  const pdfName = p => RW_PDF.safeName(`${p.MonthlyNumber ?? ''}_${p.PName}_${p.TestType || ''}_${p.DT}`) + '.pdf';
+  async function reportPdf(p, opts = {}) {
+    const r = await reportDoc(p, { ...opts, forPdf: true });
+    const t = r.tpl;
+    const out = await RW_PDF.htmlToPdf(r.html, { paper: r.paper, margin: t.page.margin, footerHtml: r.footerHtml, pageNumbers: t.pageNumbers && S.settings.pageNumbers !== false, title: `Report ${p.PID}` });
+    return { ...out, name: pdfName(p) };
+  }
+  async function saveReportPdf(p, { tplId, silent } = {}) {
+    let handle = await pdfFolder();
+    if (handle && !(await RW_PDF.ensurePermission(handle).catch(() => false))) handle = null;
+    if (!handle && silent) return null;
+    if (!handle && RW_PDF.canPickFolder()) {
+      const res = await showModal({ title: 'مجلد حفظ التقارير', message: 'اختر مجلداً على الحاسوب (مثلاً D:\\تقارير الاشعة) ليحفظ فيه كل تقرير PDF تلقائياً، مرتباً في مجلد لكل شهر.', confirmText: 'اختيار مجلد', extraText: 'تنزيل عادي هذه المرة' });
+      if (res === true) handle = await chooseFolder(); else if (!res) return null;
+    }
+    if (!silent) toast('جاري انشاء ملف PDF…', 'info');
+    const doc = await reportPdf(p, { tplId });
+    const sub = p.PeriodKey || String(p.DT || '').slice(0, 7);
+    const where = await RW_PDF.save(doc.blob, doc.name, { handle, sub });
+    Acct.log({ user: S.user.UserName, action: 'Report PDF saved', period: sub, recordId: p.PID, description: where === 'folder' ? `${handle.name}/${sub}/${doc.name}` : `تنزيل: ${doc.name}` }).catch(() => {});
+    toast(where === 'folder' ? `تم حفظ PDF في المجلد ${handle.name}/${sub}` : `تم تنزيل ${doc.name}`);
+    return doc;
+  }
+  const fillMsg = (text, p, sign) => String(text || '').replace(/\{(\w+)\}/g, (m, k) => {
+    const v = { name: p.PName, exam: `${p.TestType || ''} ${p.Contrast || ''}`.trim(), date: fmtDate(p.DT), doctor: p.Dname || '', signer: (sign && sign.name) || '', hospital: S.settings.hospitalName, number: p.MonthlyNumber ?? p.PID }[k];
+    return v == null ? m : v;
+  });
+  async function sendReport(p, { tplId } = {}) {
+    if (RW_PDF.intlPhone(p.PHONE).length < 12) return toast('لا يوجد رقم هاتف صحيح للمريض — اضف الرقم من بيانات المريض', 'err');
+    if (!hasText(p.RTXT)) return toast('التقرير فارغ', 'err');
+    toast('جاري تجهيز ملف PDF…', 'info');
+    const doc = await reportPdf(p, { tplId });
+    const sign = await signCtx(p);
+    const text = fillMsg(S.settings.waMessage, p, sign);
+    const res = await showModal({ title: `ارسال التقرير الى ${p.PName}`,
+      message: `الرقم ${RW_PDF.intlPhone(p.PHONE)} — ملف PDF (${doc.pages} صفحة) باسم الطبيب ${sign.name || ''}.\n«مشاركة الملف» يرفق الـ PDF مباشرة في واتساب/تيليجرام/البريد. «واتساب» يفتح محادثة المريض بالرسالة جاهزة وينزل الملف لترفقه.`,
+      confirmText: 'مشاركة الملف', extraText: 'واتساب: فتح المحادثة + تنزيل الملف', cancelText: 'الغاء' });
+    if (!res) return;
+    let how = '';
+    if (res === true) {
+      const r = await RW_PDF.shareFile(doc.blob, doc.name, text);
+      if (r === 'cancelled') return;
+      if (r === 'shared') how = 'مشاركة الملف'; else toast('المشاركة المباشرة غير مدعومة هنا — سيفتح واتساب وينزل الملف', 'info');
+    }
+    if (!how) { RW_PDF.download(doc.blob, doc.name); window.open(RW_PDF.whatsappUrl(p.PHONE, text), '_blank', 'noopener'); how = 'واتساب + تنزيل'; }
+    Acct.log({ user: S.user.UserName, action: 'Report sent', period: p.PeriodKey || '', recordId: p.PID, description: `${how} → ${p.PHONE} (${sign.name || ''})` }).catch(() => {});
+    toast('تم تجهيز الارسال');
+  }
+
+  /* ================= Signature pad (mouse, pen or finger) ================= */
+  function trimCanvas(c) {
+    const g = c.getContext('2d'); const d = g.getImageData(0, 0, c.width, c.height).data;
+    let x0 = c.width, y0 = c.height, x1 = 0, y1 = 0;
+    for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) if (d[(y * c.width + x) * 4 + 3] > 10) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    if (x1 < x0) return null;
+    const pad = 8, o = document.createElement('canvas');
+    o.width = x1 - x0 + pad * 2; o.height = y1 - y0 + pad * 2;
+    o.getContext('2d').drawImage(c, x0 - pad, y0 - pad, o.width, o.height, 0, 0, o.width, o.height);
+    return o.toDataURL('image/png');
+  }
+  function signaturePad({ title = 'التوقيع', hint = '' } = {}) {
+    return new Promise(resolve => {
+      const root = document.createElement('div');
+      root.className = 'sigpad-root no-print';
+      root.innerHTML = `<div class="sigpad-box" role="dialog" aria-label="${esc(title)}"><h3>${esc(title)}</h3>${hint ? `<p class="muted tiny">${esc(hint)}</p>` : ''}
+        <canvas width="900" height="320" aria-label="مساحة التوقيع"></canvas>
+        <div class="row"><label class="tiny chk">لون الحبر <input type="color" id="sp-ink" value="${esc(Store.get('rw.ink', '#0b2a6b'))}"></label>
+          <label class="tiny chk">السمك <input type="range" id="sp-w" min="1.5" max="8" step="0.5" value="${esc(Store.get('rw.inkW', '3.5'))}"></label>
+          <span class="spacer"></span><button class="btn small ghost" data-s="clear">مسح</button><button class="btn small ghost" data-s="cancel">الغاء</button><button class="btn small" data-s="ok">اعتماد التوقيع</button></div></div>`;
+      document.body.appendChild(root);
+      const cv = $('canvas', root), g = cv.getContext('2d');
+      let drawing = false, empty = true, last = null;
+      const pos = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; };
+      const style = e => { g.strokeStyle = g.fillStyle = $('#sp-ink', root).value; g.lineWidth = (+$('#sp-w', root).value) * (e.pressure && e.pointerType === 'pen' ? 0.5 + e.pressure : 1); g.lineCap = g.lineJoin = 'round'; };
+      cv.addEventListener('pointerdown', e => { e.preventDefault(); drawing = true; cv.setPointerCapture(e.pointerId); last = pos(e); empty = false; style(e); g.beginPath(); g.arc(last[0], last[1], g.lineWidth / 2, 0, Math.PI * 2); g.fill(); });
+      cv.addEventListener('pointermove', e => { if (!drawing) return; const q = pos(e); style(e); g.beginPath(); g.moveTo(last[0], last[1]); g.lineTo(q[0], q[1]); g.stroke(); last = q; });
+      const stop = () => { drawing = false; };
+      cv.addEventListener('pointerup', stop); cv.addEventListener('pointercancel', stop);
+      const close = v => { Store.set('rw.ink', $('#sp-ink', root).value); Store.set('rw.inkW', $('#sp-w', root).value); root.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
+      const onKey = e => { if (e.key === 'Escape') close(null); };
+      document.addEventListener('keydown', onKey);
+      root.addEventListener('click', e => {
+        const b = e.target.closest('button[data-s]'); if (!b) return;
+        if (b.dataset.s === 'clear') { g.clearRect(0, 0, cv.width, cv.height); empty = true; }
+        else if (b.dataset.s === 'cancel') close(null);
+        else { if (empty) return toast('ارسم التوقيع اولاً', 'err'); close(trimCanvas(cv)); }
+      });
+    });
+  }
+  /** image file -> compressed data URL (photos: JPEG; signatures: PNG keeps transparency) */
+  function fileToDataUrl(file, { max = 1600, type = 'image/jpeg', quality = 0.82, limit = 900000 } = {}) {
+    return new Promise((resolve, reject) => {
+      const img = new Image(); const url = URL.createObjectURL(file);
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        let m = max, q = quality, out = '';
+        for (let i = 0; i < 5; i++) {
+          const k = Math.min(1, m / Math.max(img.width, img.height));
+          const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+          const g = c.getContext('2d'); if (type === 'image/jpeg') { g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); }
+          g.drawImage(img, 0, 0, c.width, c.height);
+          out = c.toDataURL(type, q);
+          if (out.length <= limit) break;
+          m = Math.round(m * 0.8); q = Math.max(0.6, q - 0.08);
+        }
+        resolve({ dataUrl: out, width: img.width, height: img.height });
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('ملف صورة غير صالح')); };
+      img.src = url;
+    });
+  }
 
   /* Financial statement / monthly closing statement (A4) */
   function printStatement({ title, range, sum, kind, arch }) {

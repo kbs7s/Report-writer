@@ -210,7 +210,9 @@
     const R = { fs: null, auth: null, prefix: '' };
     const loadScript = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(Object.assign(new Error('تعذر تحميل مكتبة Firebase (لا يوجد اتصال)'), { code: 'unavailable' })); document.head.appendChild(s); });
     const conv = d => { const x = d.data(); if (x && x._srv && x._srv.toMillis) x._srv = x._srv.toMillis(); return x; };
-    const col = s => R.fs.collection(R.prefix + s);
+    // the Firestore 'users' collection is reserved for service accounts (Firebase Console) → employee accounts sync in 'appUsers'
+    const REMOTE_NAME = { users: 'appUsers' };
+    const col = s => R.fs.collection(R.prefix + (REMOTE_NAME[s] || s));
     const ts = () => firebase.firestore.FieldValue.serverTimestamp();
     const since = ms => firebase.firestore.Timestamp.fromMillis(ms || 0);
 

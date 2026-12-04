@@ -27,17 +27,31 @@ sw = open(os.path.join(ROOT, 'sw.js'), encoding='utf-8').read()
 sw = __import__('re').sub(r"const VERSION = '[^']*';", f"const VERSION = '{ver}';", sw, count=1)
 open(os.path.join(pub, 'sw.js'), 'w', encoding='utf-8').write(sw)
 
-cond = ' || '.join(f"request.auth.token.email == '{e}'" for e in emails)
-open(os.path.join(out, 'firestore.rules'), 'w').write(f"""rules_version = '2';
-service cloud.firestore {{
-  match /databases/{{database}}/documents {{
-    // only the clinic's sync account(s) can read or write
-    match /{{document=**}} {{
-      allow read, write: if request.auth != null && ({cond});
-    }}
-  }}
-}}
-""")
+RULES = r'''rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    // the clinic's sync account(s): every device syncs with it
+    function isSync() { return signedIn() && request.auth.token.email in [@@EMAILS@@]; }
+    function svcDoc() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    // service (maintenance) accounts: Authentication user + users/{UID} {role:'service', active:true, status:'active'}
+    function isService() {
+      return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && svcDoc().role == 'service' && svcDoc().active == true && svcDoc().status == 'active';
+    }
+    // service accounts are created and changed from the Firebase Console only
+    match /users/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+    // all clinic data (employee accounts are synced in 'appUsers')
+    match /{collection}/{doc=**} {
+      allow read, write: if collection != 'users' && (isSync() || isService());
+    }
+  }
+}
+'''
+open(os.path.join(out, 'firestore.rules'), 'w').write(RULES.replace('@@EMAILS@@', ', '.join("'%s'" % e for e in emails)))
 # The app is one self-contained file (inline scripts/styles/images), Firebase SDK from gstatic, data to googleapis.
 CSP = "; ".join([
     "default-src 'self'",

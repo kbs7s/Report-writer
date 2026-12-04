@@ -22,8 +22,8 @@ This is the radiology reporting and patient accounting system for Al-Shifa Priva
 
 | Role | Can do |
 |---|---|
-| **خدمة النظام (Service)** | Everything, including Firebase/sync and server settings and managing service accounts. The first account created on a fresh install is a Service account. |
-| **مدير (Admin / manager)** | Everything except Firebase and server settings. Cannot see or change service accounts. On an existing installation the manager is asked to create a Service account once; until one exists the manager keeps access to the Firebase page. |
+| **خدمة النظام (Service)** | Everything, including Firebase/sync and server settings, plus the maintenance page. **Created only in Firebase Console**, never inside the app (see below). |
+| **مدير (Admin / manager)** | Everything except Firebase and server settings, and cannot see service accounts. The first account on a fresh install is a manager. Until a service account has logged in once, the manager keeps the Firebase page so the first link can be made. |
 | **مستخدم (Member)** | Register patients and print receipts, write/sign/print/PDF/send reports, search old reports, manage own signature, change password. |
 
 ## Print templates (ادوات ← قوالب الطباعة)
@@ -186,6 +186,31 @@ The sync password is never stored by the app; Firebase keeps the signed-in sessi
   - device status: build stamp, database, sync, offline mode, storage use and protection, record counts, login lockout
   - maintenance tools: protect storage, sync now, unlock login, re-learn the dictionary, update the app, and links to Firebase, backup and users
   - **error notifications:** JS errors, failed promises, page errors, sync errors and error messages shown to users. They are kept per device (last 300) and can be exported or cleared. A menu badge shows new errors, and the Service account is alerted on login.
+
+## Creating the service account (Firebase Console only)
+
+For security, the service account cannot be created inside the app.
+1. **Authentication → Users → Add user:** enter an e-mail and a password, then copy the **UID**.
+2. **Firestore → collection `users`:** add a document whose ID is that UID, with these fields:
+
+| Field | Type | Value |
+|---|---|---|
+| name | string | الدعم الفني |
+| email | string | the e-mail from step 1 |
+| role | string | service |
+| active | boolean | true |
+| status | string | active |
+
+3. **Log in** by typing the e-mail in the user-name box. This needs internet.
+   - The app signs in through a separate Firebase app instance, so the device's sync session is untouched, and checks the document.
+   - It then opens with full permissions plus the maintenance page.
+   - The service session is not restored after a reload.
+   - Setting `active` to false or `status` to anything else blocks the account immediately, both in the app and in the Firestore rules.
+
+The Firestore rules (`tools/make_deploy.py` and the in-app generator) work as follows:
+- `users/{uid}`: an account may read only its own document. Nobody can write to it except from the Console.
+- Every other collection is open to the sync e-mail and to active service accounts. Employee accounts sync in `appUsers`, not `users`.
+- Tested on the Firestore emulator with `tests/firestore-rules.emulator.js`: 17 checks, including that a stranger, an inactive or suspended account, and the sync account itself cannot create a service account.
 
 ## Security
 

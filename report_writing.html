@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ar" dir="rtl" data-theme="light" data-build="build e7efb24939">
+<html lang="ar" dir="rtl" data-theme="light" data-build="build 288405e106">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -2036,7 +2036,9 @@ const Store = {
     const R = { fs: null, auth: null, prefix: '' };
     const loadScript = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(Object.assign(new Error('تعذر تحميل مكتبة Firebase (لا يوجد اتصال)'), { code: 'unavailable' })); document.head.appendChild(s); });
     const conv = d => { const x = d.data(); if (x && x._srv && x._srv.toMillis) x._srv = x._srv.toMillis(); return x; };
-    const col = s => R.fs.collection(R.prefix + s);
+    // the Firestore 'users' collection is reserved for service accounts (Firebase Console) → employee accounts sync in 'appUsers'
+    const REMOTE_NAME = { users: 'appUsers' };
+    const col = s => R.fs.collection(R.prefix + (REMOTE_NAME[s] || s));
     const ts = () => firebase.firestore.FieldValue.serverTimestamp();
     const since = ms => firebase.firestore.Timestamp.fromMillis(ms || 0);
 
@@ -4352,7 +4354,7 @@ window.RW_LEXICON = (function () {
   const canSeeServer = () => isService() || (isAdmin() && !S.hasService);
   // Member (مستخدم) role: register patients, find old reports, write/print reports — nothing else.
   const MEMBER_ROUTES = new Set(['home', 'new', 'today', 'search', 'write', 'password', 'signature', 'library']);
-  const canRoute = r => (r === 'maintenance' ? isService() : isAdmin() || MEMBER_ROUTES.has(r));
+  const canRoute = r => (r === 'maintenance' ? isService() : (S.user && S.user.Remote && (r === 'password' || r === 'signature')) ? false : isAdmin() || MEMBER_ROUTES.has(r));
   const canViewArchive = () => isAdmin();
   const Spell = RW_Spell.createEngine();
   const Dict = RW_Dict.createDict(DB);
@@ -4482,6 +4484,54 @@ window.RW_LEXICON = (function () {
   async function nextPID(dateStr) { return (await previewNumber(dateStr)).pid; }
   const digits = v => String(v || '').replace(/\D/g, '').slice(-10);
   const normName = v => RW_Spell.normArabic(String(v || '').trim().replace(/\s+/g, ' '));
+
+  /* ================= Service (maintenance) accounts — created ONLY in Firebase Console =================
+   * Authentication → Users → Add user (e-mail + password), then Firestore users/{UID} =
+   *   { name, email, role: 'service', active: true, status: 'active' }.
+   * Login: the e-mail is typed in the user-name box. Needs internet. Uses a separate Firebase app instance,
+   * so the device's sync session is not touched; the service session itself is not kept after login. */
+  const loadJs = src => new Promise((res, rej) => { const x = document.createElement('script'); x.src = src; x.onload = res; x.onerror = () => rej(new Error('تعذر تحميل مكتبة Firebase')); document.head.appendChild(x); });
+  async function firebaseConfigForLogin() {
+    const c = DB.getBackendConfig().config; if (c && c.apiKey) return c;
+    if (/^https?:$/.test(location.protocol)) { try { const r = await fetch('/__/firebase/init.json', { cache: 'no-store' }); if (r.ok) { const j = await r.json(); if (j.apiKey) return j; } } catch (e) { /* not on hosting */ } }
+    return null;
+  }
+  async function defaultServiceAuth(email, password) {
+    const cfg = await firebaseConfigForLogin();
+    if (!cfg) throw new Error('البرنامج غير مربوط بمشروع Firebase على هذا الجهاز');
+    if (!navigator.onLine) throw new Error('دخول حساب الخدمة يحتاج اتصال انترنت');
+    const base = 'https://www.gstatic.com/firebasejs/10.12.2/';
+    if (!window.firebase) await loadJs(base + 'firebase-app-compat.js');
+    if (!firebase.auth) await loadJs(base + 'firebase-auth-compat.js');
+    if (!firebase.firestore) await loadJs(base + 'firebase-firestore-compat.js');
+    const app = firebase.apps.find(a => a.name === 'rw-service') || firebase.initializeApp(cfg, 'rw-service');
+    const auth = app.auth();
+    try { await auth.setPersistence(firebase.auth.Auth.Persistence.NONE); } catch (e) { /* ignore */ }
+    const cred = await auth.signInWithEmailAndPassword(email, password);
+    try {
+      const d = await app.firestore().collection('users').doc(cred.user.uid).get();
+      return d.exists ? { uid: cred.user.uid, ...d.data() } : { uid: cred.user.uid };
+    } finally { auth.signOut().catch(() => {}); }
+  }
+  async function serviceLogin(email, password) {
+    const fn = window.__rwServiceAuth || defaultServiceAuth;   // replaceable in tests
+    let d;
+    try { d = await fn(email, password); } catch (e) {
+      const m = errMsg(e);
+      throw new Error(/wrong-password|invalid-credential|user-not-found|invalid-login|invalid-email/i.test(m) ? 'اسم المستخدم او كلمة السر غير صحيحة' : /permission/i.test(m) ? 'الحساب غير مفعّل كحساب خدمة' : m);
+    }
+    if (!d || d.role !== 'service' || d.active !== true || d.status !== 'active') throw new Error('الحساب غير مفعّل كحساب خدمة');
+    const name = String(d.name || email).trim();
+    // remember the name (synced) so the account stays hidden from managers/members and they lose server settings
+    const rec = await DB.get('settings', 'serviceAccounts'); const list = (rec && rec.value) || [];
+    if (!list.includes(name)) await DB.put('settings', { key: 'serviceAccounts', value: [...list, name] });
+    return { UserName: name, Role: 'Service', Email: String(d.email || email), Remote: true };
+  }
+  async function serviceNames() {
+    const set = new Set((await DB.all('users')).filter(u => u.Role === 'Service').map(u => u.UserName));
+    const rec = await DB.get('settings', 'serviceAccounts'); for (const n of (rec && rec.value) || []) set.add(n);
+    return set;
+  }
 
   /* ================= Error notifications (maintenance) =================
    * Every unexpected error on this device is kept (last 300) for the maintenance account: JS errors,
@@ -4615,7 +4665,7 @@ window.RW_LEXICON = (function () {
     bar.classList.remove('hidden');
     $('#who').textContent = S.user.UserName;
     $('#who-role').textContent = ROLE_AR[S.user.Role] || 'مستخدم';
-    S.hasService = (await DB.all('users')).some(u => u.Role === 'Service');
+    S.hasService = (await serviceNames()).size > 0;
     $('#user-avatar').textContent = (S.user.UserName || 'م').slice(0, 1).toUpperCase();
 
     updateSyncBadge();
@@ -4723,14 +4773,14 @@ window.RW_LEXICON = (function () {
         <div class="login-wrap">
           <img class="logo" src="${IMG.logo}" alt="شعار المستشفى">
           <h1>اعداد النظام لاول مرة</h1>
-          <p class="login-sub">انشئ حساب <b>خدمة النظام</b> (المسؤول التقني: الاعدادات، Firebase، المستخدمين)، او استورد نسخة احتياطية.</p>
+          <p class="login-sub">انشئ حساب <b>المدير</b>، او استورد نسخة احتياطية، او اربط الجهاز بمشروع Firebase. حساب خدمة النظام يُنشأ من Firebase Console فقط.</p>
           <form id="f" class="grid" style="grid-template-columns:1fr">
             <div class="field"><label>اسم المستخدم</label><input name="u" required autocomplete="username" placeholder="مثال: admin"></div>
             <div class="field"><label>كلمة السر</label>
               <div class="pw-wrap"><input name="p" type="password" required autocomplete="new-password" placeholder="اختر كلمة سر قوية">
               <button type="button" class="pw-toggle" title="اظهار / اخفاء">${ICO.eye}</button></div>
             </div>
-            <button class="btn" style="width:100%;padding:10px">انشاء حساب خدمة النظام</button>
+            <button class="btn" style="width:100%;padding:10px">انشاء حساب المدير</button>
           </form>
           <div class="divider">او</div>
           <div style="display:flex;flex-direction:column;gap:8px">
@@ -4748,8 +4798,9 @@ window.RW_LEXICON = (function () {
       const u = e.target.u.value.trim(), p = e.target.p.value;
       if (!u) return;
       if (pwProblem(p)) return toast(pwProblem(p), 'err');
-      await DB.put('users', { UserName: u, PassHash: await hashPw(u, p), Role: 'Service' });
-      toast('تم انشاء حساب خدمة النظام — انشئ بعده حسابات المدير والمستخدمين');
+      if (u.includes('@')) return toast('اسم المستخدم لا يحتوي @ (البريد مخصص لحسابات الخدمة من Firebase)', 'err');
+      await DB.put('users', { UserName: u, PassHash: await hashPw(u, p), Role: 'Admin' });
+      toast('تم انشاء حساب المدير — سجل الدخول به');
       render();
     };
     $('#imp').onchange = e => importBackup(e.target.files[0], false).then(render);
@@ -4792,6 +4843,23 @@ window.RW_LEXICON = (function () {
       const u = e.target.u.value.trim(), p = e.target.p.value;
       const wait = Throttle.wait();
       if (wait) return toast(`محاولات خاطئة كثيرة — انتظر ${Math.ceil(wait / 1000)} ثانية`, 'err');
+      if (u.includes('@')) {
+        const btn = e.target.querySelector('button.btn'); btn.disabled = true;
+        try {
+          S.user = await serviceLogin(u, p);
+          Throttle.ok(); Store.sset('rw.user', JSON.stringify(S.user)); Store.set('rw.lastUser', '');
+          await audit(S.user.UserName, 'Successful Login');
+          reloadDictionary().catch(() => {});
+          const n = ErrLog.unseen(); if (n) setTimeout(() => toast(`تنبيه صيانة: ${n} خطأ جديد — صفحة الصيانة`, 'err'), 600);
+          location.hash = 'maintenance'; render();
+        } catch (er) {
+          btn.disabled = false;
+          await audit(u, 'Failed Login'); const t = Throttle.fail();
+          toast(t.until && t.until > Date.now() ? `محاولات خاطئة كثيرة — تم القفل ${Math.ceil((t.until - Date.now()) / 1000)} ثانية` : errMsg(er), 'err');
+          e.target.p.value = '';
+        }
+        return;
+      }
       const rec = await DB.get('users', u);
       if (await verifyPw(rec, p)) {
         Throttle.ok();
@@ -7394,11 +7462,16 @@ window.RW_LEXICON = (function () {
     async users(el) {
       const svc = isService();
       const users = (await DB.all('users')).filter(u => svc || u.Role !== 'Service');   // service accounts stay hidden
-      const roleOpts = sel => ['Member', 'Admin', ...(svc ? ['Service'] : [])].map(r => `<option value="${r}" ${r === sel ? 'selected' : ''}>${ROLE_AR[r]}</option>`).join('');
+      const roleOpts = sel => ['Member', 'Admin', ...(sel === 'Service' ? ['Service'] : [])].map(r => `<option value="${r}" ${r === sel ? 'selected' : ''}>${ROLE_AR[r]}</option>`).join('');
       const locked = u => u.Role === 'Service' && !svc;   // managers cannot touch service accounts
       el.innerHTML = `
-        ${!S.hasService ? `<div class="alert warn"><div><b>لا يوجد حساب «خدمة النظام» بعد.</b> انشئ حساباً للمسؤول التقني — بعده لن يظهر للمدير اعدادات Firebase والخادم.
-          <form id="svc-add" class="row" style="margin-top:8px"><input name="u" placeholder="اسم حساب الخدمة" required maxlength="20"><input name="p" type="password" placeholder="كلمة السر" required autocomplete="new-password"><button class="btn small">انشاء حساب خدمة النظام</button></form></div></div>` : ''}
+        ${!S.hasService ? `<div class="alert warn"><div><b>لا يوجد حساب «خدمة النظام» بعد.</b> لأسباب أمنية لا يُنشأ من داخل البرنامج، بل من Firebase Console:
+          <ol class="tiny" style="margin:6px 0 0;padding-inline-start:18px">
+            <li>Authentication ← Users ← Add user: بريد وكلمة سر، ثم انسخ الـ UID.</li>
+            <li>Firestore ← المجموعة <b class="ltr-inline">users</b> ← مستند معرّفه الـ UID، بالحقول:
+              <span class="ltr-inline">name</span> (string)، <span class="ltr-inline">email</span> (string)، <span class="ltr-inline">role = service</span>، <span class="ltr-inline">active = true</span> (boolean)، <span class="ltr-inline">status = active</span>.</li>
+            <li>سجّل الدخول بالبريد في خانة اسم المستخدم. بعد اول دخول له لن يظهر للمدير اعدادات Firebase والخادم.</li>
+          </ol></div></div>` : ''}
         <form id="add" class="card">
           <h2>اضافة مستخدم جديد</h2>
           <div class="grid">
@@ -7427,19 +7500,11 @@ window.RW_LEXICON = (function () {
           </td>
         </tr>`).join('')}
         </tbody></table></div>`;
-      const sa = $('#svc-add', el);
-      if (sa) sa.onsubmit = async e => {
-        e.preventDefault(); const f = e.target; const u = f.u.value.trim();
-        if (await DB.get('users', u)) return toast('الاسم مستخدم مسبقاً', 'err');
-        if (pwProblem(f.p.value)) return toast(pwProblem(f.p.value), 'err');
-        await DB.put('users', { UserName: u, PassHash: await hashPw(u, f.p.value), Role: 'Service' });
-        await Acct.log({ user: S.user.UserName, action: 'User changed', description: `انشاء حساب خدمة النظام ${u}` });
-        toast('تم انشاء حساب خدمة النظام. اعدادات الخادم صارت متاحة له فقط.'); S.hasService = true; render();
-      };
       $('#add', el).onsubmit = async e => {
         e.preventDefault(); const f = e.target; const u = f.u.value.trim();
         if (await DB.get('users', u)) return toast('المستخدم موجود مسبقا', 'err');
-        if (f.r.value === 'Service' && !svc) return toast('لا يمكن انشاء حساب خدمة', 'err');
+        if (f.r.value === 'Service') return toast('حساب الخدمة يُنشأ من Firebase Console فقط', 'err');
+        if (u.includes('@')) return toast('اسم المستخدم لا يحتوي @', 'err');
         if (pwProblem(f.p.value)) return toast(pwProblem(f.p.value), 'err');
         await DB.put('users', { UserName: u, PassHash: await hashPw(u, f.p.value), Role: f.r.value, DisplayName: f.dn.value.trim(), SignTitle: f.tt.value.trim() });
         await Acct.log({ user: S.user.UserName, action: 'User changed', description: `اضافة ${u} (${ROLE_AR[f.r.value]})` });
@@ -7491,8 +7556,8 @@ window.RW_LEXICON = (function () {
     },
 
     async audit(el) {
-      const hidden = isService() ? new Set() : new Set((await DB.all('users')).filter(u => u.Role === 'Service').map(u => u.UserName));
-      const rows = (await DB.all('audit')).filter(r => !hidden.has(r.UserName)).sort((a, b) => String(b.Timestamp).localeCompare(String(a.Timestamp)));
+      const hidden = isService() ? new Set() : await serviceNames();
+      const rows = (await DB.all('audit')).filter(r => !hidden.has(r.UserName) && (isService() || !String(r.UserName || '').includes('@'))).sort((a, b) => String(b.Timestamp).localeCompare(String(a.Timestamp)));
       el.innerHTML = `<div class="card row"><input id="au" placeholder="تصفية حسب المستخدم..."><input id="ad" type="date"><span class="spacer"></span><span class="badge num" id="ac"></span></div>
         <div class="table-wrap"><table class="list"><thead><tr><th>المستخدم</th><th>الوقت</th><th>الحالة</th></tr></thead><tbody id="ab"></tbody></table></div>`;
       const draw = () => {
@@ -7510,7 +7575,7 @@ window.RW_LEXICON = (function () {
     },
 
     async activity(el) {
-      const hidden = isService() ? new Set() : new Set((await DB.all('users')).filter(u => u.Role === 'Service').map(u => u.UserName));
+      const hidden = isService() ? new Set() : await serviceNames();
       const rows = (await DB.all('activityLog')).filter(r => !hidden.has(r.User)).sort((a, b) => b.Timestamp.localeCompare(a.Timestamp));
       const actions = [...new Set(rows.map(r => r.Action))];
       el.innerHTML = `<div class="card row">
@@ -7976,10 +8041,23 @@ window.RW_LEXICON = (function () {
   const rulesFor = email => `rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // only the clinic's sync account can read or write
-    match /{document=**} {
-      allow read, write: if request.auth != null
-        && request.auth.token.email == '${(email || 'reports@example.com').trim().toLowerCase()}';
+    function signedIn() { return request.auth != null; }
+    // the clinic's sync account(s): every device syncs with it
+    function isSync() { return signedIn() && request.auth.token.email in ['${(email || 'reports@example.com').trim().toLowerCase()}']; }
+    function svcDoc() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    // service (maintenance) accounts: Authentication user + users/{UID} {role:'service', active:true, status:'active'}
+    function isService() {
+      return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && svcDoc().role == 'service' && svcDoc().active == true && svcDoc().status == 'active';
+    }
+    // service accounts are created and changed from the Firebase Console only
+    match /users/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+    // all clinic data (employee accounts are synced in 'appUsers')
+    match /{collection}/{doc=**} {
+      allow read, write: if collection != 'users' && (isSync() || isService());
     }
   }
 }`;
@@ -8306,7 +8384,8 @@ service cloud.firestore {
     }
     try {
       const u = JSON.parse(Store.sget('rw.user', 'null'));
-      if (u) { const rec = await DB.get('users', u.UserName); if (rec) S.user = { UserName: rec.UserName, Role: rec.Role }; }
+      if (u && !u.Remote) { const rec = await DB.get('users', u.UserName); if (rec) S.user = { UserName: rec.UserName, Role: rec.Role }; }
+      else if (u && u.Remote) Store.sset('rw.user', 'null');
     } catch (e) { /* ignore */ }
     await render();
     initSpell();

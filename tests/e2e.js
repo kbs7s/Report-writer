@@ -48,6 +48,14 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
   page.on('dialog', d => d.accept());
   await page.addInitScript(() => { window.print = () => { window.__printed = (window.__printed || 0) + 1; }; });
+  await ctx.addInitScript(() => {   // fake Firebase check for service accounts (all pages)
+    window.__rwServiceAuth = async (email, pw) => {
+      const db = { 'support@clinic.test': { name: 'الدعم الفني', email: 'support@clinic.test', role: 'service', active: true, status: 'active' },
+        'off@clinic.test': { name: 'موقوف', email: 'off@clinic.test', role: 'service', active: false, status: 'active' } };
+      if (!db[email] || pw !== 'svc-pass-2026') throw new Error('Firebase: auth/invalid-credential');
+      return { uid: 'uid-' + email, ...db[email] };
+    };
+  });
   await page.goto(URL);
   await page.waitForSelector('#f');
   const legacy = [
@@ -312,7 +320,7 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   check('setup guide with Firebase steps shown', (await p.textContent('.guide')).includes('console.firebase.google.com'));
   await p.fill('#fbc', 'const firebaseConfig = { apiKey: "AIza-test", authDomain: "demo.firebaseapp.com", projectId: "shifaa-demo", appId: "1:2:web:3" };');
   await p.fill('#fbe', 'reports@clinic.test');
-  check('Firestore rules generated for the sync e-mail', (await p.inputValue('#fbrules')).includes("request.auth.token.email == 'reports@clinic.test'"));
+  check('Firestore rules: sync e-mail + console-only service accounts in users/{UID}', (r => r.includes("request.auth.token.email in ['reports@clinic.test']") && r.includes("collection != 'users'") && r.includes('allow write: if false'))(await p.inputValue('#fbrules')));
   await p.fill('#fbw', 'sync-pass'); await p.click('#fb-go'); await p.waitForTimeout(1500);
   check('sync refused while an account still has the default password 1234', /كلمة سر افتراضية/.test(await p.textContent('#toast')) && !/متزامن/.test(await p.textContent('#backend-badge')));
   // the manager changes the default password (old SHA-256 hash is replaced by PBKDF2)
@@ -543,30 +551,24 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   check('WhatsApp opened for the patient number (964...) with message', opened.startsWith('https://wa.me/9647701234567?text=') && msg.includes('مريض قديم ثالث') && msg.includes('د. اخر'), opened.slice(0, 80));
   check('message contains the signing doctor', msg.includes(signed.SignerName));
 
-  console.log('Roles: service / manager / member');
-  await p.goto(URL + '#admin/users'); await p.waitForSelector('#svc-add');
-  check('manager sees a prompt to create the system-service account', true);
-  await p.fill('#svc-add input[name=u]', 'service'); await p.fill('#svc-add input[name=p]', 'svc-2026x'); await p.click('#svc-add button');
-  await p.waitForTimeout(600);
+  console.log('Roles: service (Firebase Console) / manager / member');
   await p.goto(URL + '#admin/users'); await p.waitForSelector('#add');
-  const tabs = await p.textContent('.tabs');
-  check('after a service account exists, the manager no longer sees Firebase', !tabs.includes('Firebase'));
-  await p.goto(URL + '#admin/firebase'); await p.waitForTimeout(500);
-  check('manager blocked from #admin/firebase', !/#admin\/firebase/.test(p.url()));
-  check('service account is invisible to the manager (users list)', !(await p.textContent('#tab')).includes('service'));
-  await p.goto(URL + '#admin/audit'); await p.waitForSelector('#ab');
-  check('service logins hidden from the manager\'s login log', !(await p.textContent('#ab')).includes('service'));
-  await p.goto(URL + '#maintenance'); await p.waitForTimeout(400);
-  check('manager has no maintenance page (redirected, no menu item)', !/#maintenance/.test(p.url()) && !(await p.textContent('#nav')).includes('الصيانة'));
-  const roleOpts = await p.$$eval('#add select[name=r] option', o => o.map(x => x.value));
-  check('manager cannot create service accounts', !roleOpts.includes('Service'));
+  const ut = await p.textContent('#tab');
+  check('no service account can be created in the app — Firebase Console steps shown instead', !(await p.$('#svc-add')) && ut.includes('Firebase Console') && ut.includes('role = service'));
+  check('manager cannot create service accounts', !(await p.$$eval('#add select[name=r] option', o => o.map(x => x.value))).includes('Service'));
   await p.click('[data-action="logout"]'); await p.waitForSelector('#f input[name=u]');
-  await login('service', 'svc-2026x');
+  // service login = e-mail + password checked by Firebase Auth + users/{UID} document (fake Firebase in this test)
+  const svcLogin = async (u, pw) => { await p.fill('#f input[name=u]', u); await p.fill('#f input[name=p]', pw); await p.click('#f button.btn'); await p.waitForTimeout(700); };
+  await svcLogin('support@clinic.test', 'wrong-pass');
+  check('service login: wrong password rejected', /غير صحيحة/.test(await p.textContent('#toast')) && !!(await p.$('#f input[name=u]')));
+  await svcLogin('off@clinic.test', 'svc-pass-2026');
+  check('service login: account with active=false / not role service refused', /غير مفعّل/.test(await p.textContent('#toast')) && !!(await p.$('#f input[name=u]')));
+  await svcLogin('support@clinic.test', 'svc-pass-2026'); await p.waitForSelector('#m-clear');
+  check('service login (Firebase): opens maintenance, named from the users document', /#maintenance/.test(p.url()) && (await p.textContent('#who')) === 'الدعم الفني' && (await p.textContent('#who-role')) === 'خدمة النظام');
   await p.goto(URL + '#admin/firebase'); await p.waitForSelector('#fb-connect');
-  check('system service account sees Firebase & server settings', (await p.textContent('.tabs')).includes('Firebase'));
-  await p.goto(URL + '#admin/users'); await p.waitForSelector('#add');
-  check('service account can create any role (incl. service)', (await p.$$eval('#add select[name=r] option', o => o.map(x => x.value))).includes('Service'));
-  check('service account sees maintenance in its menu', (await p.textContent('#nav')).includes('الصيانة'));
+  check('service account has Firebase & server settings', (await p.textContent('.tabs')).includes('Firebase'));
+  const navS = await p.textContent('#nav');
+  check('service menu: everything + maintenance, no local password/signature', ['المحاسبة', 'كل المرضى', 'ادوات النظام', 'الصيانة'].every(x => navS.includes(x)) && !navS.includes('تغير كلمة السر'), navS);
   await p.evaluate(() => { setTimeout(() => { throw new Error('test failure in module X'); }, 0); Promise.reject(new Error('lost promise Y')); });
   await p.waitForTimeout(400);
   check('errors on the device are counted on the maintenance menu badge', +(await p.textContent('#maint-badge')) >= 2);
@@ -576,8 +578,18 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   await p.screenshot({ path: path.join(OUT, 'M-maintenance.png'), fullPage: true });
   await p.goto(URL + '#home'); await p.waitForSelector('.hero-card');
   check('opened errors are marked as seen (badge cleared)', await p.$eval('#maint-badge', b => b.classList.contains('hidden')));
-  await p.click('[data-action="logout"]'); await p.waitForSelector('#f input[name=u]');
+  await p.reload(); await p.waitForSelector('#f input[name=u]');
+  check('a Firebase service session is not restored after reload (log in again)', true);
   await login('admin', 'Shifaa-2026');
+  await p.goto(URL + '#admin/users'); await p.waitForSelector('#add');
+  check('after a service account logged in, the manager no longer sees Firebase', !(await p.textContent('.tabs')).includes('Firebase'));
+  check('service account is invisible to the manager (users list)', !(await p.textContent('#tab')).includes('الدعم الفني') && !(await p.textContent('#tab')).includes('Firebase Console'));
+  await p.goto(URL + '#admin/firebase'); await p.waitForTimeout(500);
+  check('manager blocked from #admin/firebase', !/#admin\/firebase/.test(p.url()));
+  await p.goto(URL + '#admin/audit'); await p.waitForSelector('#ab');
+  check('service logins hidden from the manager\'s login log', !(await p.textContent('#ab')).includes('الدعم الفني'));
+  await p.goto(URL + '#maintenance'); await p.waitForTimeout(400);
+  check('manager has no maintenance page (redirected, no menu item)', !/#maintenance/.test(p.url()) && !(await p.textContent('#nav')).includes('الصيانة'));
 
   console.log('Member permissions');
   await p.click('[data-action="logout"]'); await p.waitForSelector('#f input[name=u]');

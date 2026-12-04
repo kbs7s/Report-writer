@@ -3783,6 +3783,13 @@ service cloud.firestore {
       <div class="actions"><button class="btn" id="fb-go">${DB.cloud ? 'حفظ وتسجيل الدخول' : 'ربط وتفعيل المزامنة'}</button><span id="fb-msg" class="tiny"></span></div>`;
     const rules = () => { const r = $('#fbrules', box); if (r) r.value = rulesFor($('#fbe', box).value); };
     $('#fbe', box).oninput = rules; rules();
+    // opened from Firebase Hosting: the project's config is served at /__/firebase/init.json — fill it in
+    if (!cfg.config && /^https?:$/.test(location.protocol)) {
+      fetch('/__/firebase/init.json', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(c => {
+        const t = $('#fbc', box);
+        if (c && c.apiKey && c.projectId && t && !t.value.trim()) { t.value = JSON.stringify(c, null, 2); const m = $('#fb-msg', box); if (m) m.textContent = `تم تعبئة اعدادات المشروع ${c.projectId} تلقائياً — اكتب البريد وكلمة السر فقط`; }
+      }).catch(() => {});
+    }
     const cp = $('#fbcopy', box); if (cp) cp.onclick = async () => { try { await navigator.clipboard.writeText($('#fbrules', box).value); toast('تم نسخ القواعد'); } catch (e) { $('#fbrules', box).select(); } };
     $('#fb-go', box).onclick = async () => {
       const conf = parseConfig($('#fbc', box).value);

@@ -9,3 +9,5 @@ __pycache__/
 RTXT*.json
 RTXT*.zip
 reports-library-import*.json
+deploy/
+deploy.zip

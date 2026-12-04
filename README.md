@@ -150,6 +150,32 @@ Monthly numbers are allocated in a Firestore transaction when online. A patient 
 6. في البرنامج: **ادوات النظام ← Firebase** ← الصق الاعدادات + البريد + كلمة السر ← **ربط وتفعيل المزامنة**.
 7. على كل جهاز آخر: افتح `report_writing.html` ← **ربط هذا الجهاز بمشروع Firebase موجود** ← تنزل البيانات ← ادخل بحسابك المعتاد.
 
+### Publishing on Firebase Hosting (optional, recommended)
+
+```bash
+python3 tools/make_deploy.py <project-id> <sync-email>
+```
+
+This builds `deploy/` and `deploy.zip`, which contain:
+- `public/`: the app, the PWA manifest and the service worker. The service worker version is derived from the build, so devices update.
+- `firebase.json`, `.firebaserc` and `firestore.rules`, the rules limited to the sync e-mail.
+
+To publish, run these from inside `deploy/`:
+
+```bash
+npm i -g firebase-tools
+```
+
+```bash
+firebase login
+```
+
+```bash
+firebase deploy
+```
+
+The app is then served at `https://<project-id>.web.app` and can be installed. When opened from Hosting, the connection form fills in `firebaseConfig` from `/__/firebase/init.json`, so each device only needs the sync e-mail and password.
+
 The sync password is never stored by the app; Firebase keeps the signed-in session on the device. The free Spark plan (50k reads, 20k writes per day, 1 GB) is normally enough for one clinic. Per-device data (backups, learning statistics, the outbox) is never uploaded.
 
 ## Known limitations

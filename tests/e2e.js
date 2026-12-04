@@ -312,7 +312,19 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   await p.fill('#fbc', 'const firebaseConfig = { apiKey: "AIza-test", authDomain: "demo.firebaseapp.com", projectId: "shifaa-demo", appId: "1:2:web:3" };');
   await p.fill('#fbe', 'reports@clinic.test');
   check('Firestore rules generated for the sync e-mail', (await p.inputValue('#fbrules')).includes("request.auth.token.email == 'reports@clinic.test'"));
-  await p.fill('#fbw', 'wrong'); await p.click('#fb-go'); await p.waitForTimeout(500);
+  await p.fill('#fbw', 'sync-pass'); await p.click('#fb-go'); await p.waitForTimeout(1500);
+  check('sync refused while an account still has the default password 1234', /كلمة سر افتراضية/.test(await p.textContent('#toast')) && !/متزامن/.test(await p.textContent('#backend-badge')));
+  // the manager changes the default password (old SHA-256 hash is replaced by PBKDF2)
+  await p.goto(URL + '#password'); await p.waitForSelector('input[name=o]');
+  await p.fill('input[name=o]', '1234'); await p.fill('input[name=n]', '12345'); await p.fill('input[name=c]', '12345'); await p.click('form button.btn'); await p.waitForTimeout(400);
+  check('new password shorter than 6 characters refused', /قصيرة/.test(await p.textContent('#toast')));
+  await p.fill('input[name=o]', '1234'); await p.fill('input[name=n]', 'Shifaa-2026'); await p.fill('input[name=c]', 'Shifaa-2026'); await p.click('form button.btn'); await p.waitForTimeout(800);
+  const adminHash = await p.evaluate(async () => (await DB.get('users', 'admin')).PassHash);
+  check('password stored as salted PBKDF2 (150k)', /^pbkdf2\$150000\$[0-9a-f]{32}\$[0-9a-f]{64}$/.test(adminHash), adminHash);
+  await p.goto(URL + '#admin/firebase'); await p.waitForSelector('#fb-go');
+  await p.fill('#fbc', 'const firebaseConfig = { apiKey: "AIza-test", authDomain: "demo.firebaseapp.com", projectId: "shifaa-demo", appId: "1:2:web:3" };');
+  await p.fill('#fbe', 'reports@clinic.test');
+  await p.fill('#fbw', 'wrong'); await p.click('#fb-go'); await p.waitForTimeout(1500);
   check('wrong sync password rejected with a clear message', /غير صحيحة/.test(await p.textContent('#toast')));
   await p.fill('#fbw', 'sync-pass'); await p.click('#fb-go');
   await p.waitForFunction(() => /متزامن/.test(document.querySelector('#backend-badge').textContent), null, { timeout: 15000 });
@@ -470,7 +482,8 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   await p.screenshot({ path: path.join(OUT, 'T-designer.png'), fullPage: false });
   // edit a built-in invoice, then restore it
   await p.goto(URL + '#templates/inv-a5'); await p.waitForSelector('#t-name');
-  await p.fill('[data-p="title.text"]', 'وصل معدل'); await p.click('#t-save'); await p.waitForTimeout(400);
+  await p.fill('[data-p="title.text"]', 'وصل معدل'); await p.click('#t-save');
+  await p.waitForFunction(() => /معدل/.test((document.querySelector('.tpl-item.active') || {}).textContent || ''), null, { timeout: 5000 }).catch(() => {});
   check('built-in template can be edited (marked modified)', (await p.textContent('.tpl-item.active')).includes('معدل'));
   await p.click('#t-restore'); await p.click('[data-m="ok"]'); await p.waitForTimeout(400);
   check('restore original built-in', !(await p.textContent('.tpl-item.active')).includes('معدل'));
@@ -532,7 +545,7 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   console.log('Roles: service / manager / member');
   await p.goto(URL + '#admin/users'); await p.waitForSelector('#svc-add');
   check('manager sees a prompt to create the system-service account', true);
-  await p.fill('#svc-add input[name=u]', 'service'); await p.fill('#svc-add input[name=p]', 'svc1'); await p.click('#svc-add button');
+  await p.fill('#svc-add input[name=u]', 'service'); await p.fill('#svc-add input[name=p]', 'svc-2026x'); await p.click('#svc-add button');
   await p.waitForTimeout(600);
   await p.goto(URL + '#admin/users'); await p.waitForSelector('#add');
   const tabs = await p.textContent('.tabs');
@@ -543,13 +556,13 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   const roleOpts = await p.$$eval('#add select[name=r] option', o => o.map(x => x.value));
   check('manager cannot create service accounts', !roleOpts.includes('Service'));
   await p.click('[data-action="logout"]'); await p.waitForSelector('select[name=u]');
-  await login('service', 'svc1');
+  await login('service', 'svc-2026x');
   await p.goto(URL + '#admin/firebase'); await p.waitForSelector('#fb-connect');
   check('system service account sees Firebase & server settings', (await p.textContent('.tabs')).includes('Firebase'));
   await p.goto(URL + '#admin/users'); await p.waitForSelector('#add');
   check('service account can create any role (incl. service)', (await p.$$eval('#add select[name=r] option', o => o.map(x => x.value))).includes('Service'));
   await p.click('[data-action="logout"]'); await p.waitForSelector('select[name=u]');
-  await login('admin', '1234');
+  await login('admin', 'Shifaa-2026');
 
   console.log('Member permissions');
   await p.click('[data-action="logout"]'); await p.waitForSelector('select[name=u]');

@@ -178,6 +178,24 @@ The app is then served at `https://<project-id>.web.app` and can be installed. W
 
 The sync password is never stored by the app; Firebase keeps the signed-in session on the device. The free Spark plan (50k reads, 20k writes per day, 1 GB) is normally enough for one clinic. Per-device data (backups, learning statistics, the outbox) is never uploaded.
 
+## Security
+
+Tested with attack payloads in Chromium (`tests/templates.test.js` plus the browser suite).
+
+| Area | Protection |
+|---|---|
+| Report HTML (typed, pasted, synced, imported) | Allowlist sanitizer: only formatting tags and attributes pass. No event handlers. Links must be http(s), mailto or tel; images must be `data:image` or http(s); `style` may not contain `url()` or `expression`. 27 XSS/mXSS payloads were tested and all were blocked, including `java&#9;script:`, SVG/MathML, `<base>`, `<noscript>` mXSS and `srcdoc`. |
+| Print templates (editable, importable, synced) | Every value that ends up in CSS or an attribute is coerced to its expected type: number, colour, font, alignment, or image (`data:image` only). Custom CSS can no longer close `<style>`. |
+| Passwords | PBKDF2-SHA256, 150,000 iterations, random 16-byte salt, constant-time comparison. Old SHA-256 hashes are upgraded on the next login. New passwords need at least 6 characters and cannot be a common password. |
+| Login | Per-device lockout: 5 wrong passwords lock the login for 30 s, doubling every 5 more failures up to 15 min. Every attempt is written to the audit log. |
+| Firebase | Sync is refused while any account still uses a default password (1234 / 123456). Firestore rules allow only the sync e-mail. The sync password is never stored. |
+| Hosting (`tools/make_deploy.py`) | CSP (`object-src 'none'`, `base-uri 'none'`, `frame-ancestors 'none'`, scripts only from self and gstatic), `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, and a Permissions-Policy. |
+
+What still depends on the clinic:
+- **Firebase console, Authentication → Settings → User actions:** turn off *Enable create (sign-up)*, so nobody can register new accounts with the public API key. Also turn on *Email enumeration protection*.
+- **Device security:** roles are enforced by the app on each device, not by the server, because one shared sync account is used. Someone with full access to a synced device and the browser developer tools can read the local data. Protect each computer with a Windows password, a screen lock and BitLocker.
+- **Backup files:** these contain patient data, so keep them in a protected place.
+
 ## Known limitations
 
 - **PDF text:** PDF pages are images (exact look, Arabic included), so text in the PDF is not selectable or searchable. The printed report itself is normal text.

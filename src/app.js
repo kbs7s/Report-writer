@@ -179,18 +179,75 @@
     }
     return sha256Fallback(str);
   }
-  const hashPw = (u, p) => sha256(`rw::${u}::${p}`);
+  const legacyHash = (u, p) => sha256(`rw::${u}::${p}`);   // old scheme (also produced by the .accdb converter)
+  /* Passwords: PBKDF2-SHA256, 150k iterations, random 16-byte salt -> "pbkdf2$150000$<salt>$<hash>".
+   * Users sync between devices, so a slow salted hash matters. Old SHA-256 hashes still log in once and are
+   * upgraded on that login. */
+  const PBKDF2_ITER = 150000;
+  const hex = b => Array.from(new Uint8Array(b)).map(x => x.toString(16).padStart(2, '0')).join('');
+  async function pbkdf2(p, saltHex, iter) {
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(p), 'PBKDF2', false, ['deriveBits']);
+    const salt = new Uint8Array(saltHex.match(/../g).map(h => parseInt(h, 16)));
+    return hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: iter }, key, 256));
+  }
+  async function hashPw(u, p) {
+    if (!(window.crypto && crypto.subtle)) return legacyHash(u, p);   // very old browser fallback
+    const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
+    return `pbkdf2$${PBKDF2_ITER}$${salt}$${await pbkdf2(p, salt, PBKDF2_ITER)}`;
+  }
+  /** password policy for NEW passwords: at least 6 characters and not a common one */
+  const COMMON_PW = new Set(['123456', '1234567', '12345678', '123456789', '1234567890', '000000', '111111', '123123', 'password', 'admin123', 'qwerty', '654321', '112233', 'abc123']);
+  const pwProblem = p => (String(p || '').length < 6 ? 'كلمة السر قصيرة — 6 احرف على الاقل' : COMMON_PW.has(String(p).toLowerCase()) ? 'كلمة السر شائعة وسهلة التخمين — اختر غيرها' : '');
+  const safeEq = (a, b) => { a = String(a); b = String(b); if (a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i); return d === 0; };
+  /** true when p is the password of user record rec; upgrades an old hash in place */
+  async function verifyPw(rec, p) {
+    if (!rec || !rec.PassHash) return false;
+    const h = String(rec.PassHash);
+    if (h.startsWith('pbkdf2$')) {
+      const parts = h.split('$');
+      if (!(window.crypto && crypto.subtle) || parts.length !== 4) return false;
+      return safeEq(await pbkdf2(p, parts[2], +parts[1]), parts[3]);
+    }
+    const ok = safeEq(await legacyHash(rec.UserName, p), h);
+    if (ok && window.crypto && crypto.subtle) { try { await DB.put('users', { ...rec, PassHash: await hashPw(rec.UserName, p) }); } catch (e) { /* keep old */ } }
+    return ok;
+  }
+  /* login throttling (per device): 5 wrong passwords -> wait 30 s, doubling every 5 more, max 15 min */
+  const Throttle = {
+    state() { try { return JSON.parse(Store.get('rw.loginFail', '{}')) || {}; } catch (e) { return {}; } },
+    wait() { const st = this.state(); return Math.max(0, (st.until || 0) - Date.now()); },
+    fail() { const st = this.state(); st.n = (st.n || 0) + 1; if (st.n >= 5) st.until = Date.now() + Math.min(900000, 30000 * 2 ** Math.floor((st.n - 5) / 5)); Store.set('rw.loginFail', JSON.stringify(st)); return st; },
+    ok() { Store.set('rw.loginFail', '{}'); },
+  };
 
+  /* HTML sanitizer — allowlist. Report text can come from other devices (sync), backups and imported files,
+   * so only formatting tags/attributes survive; links must be http(s)/mailto/tel; images data:image or http(s). */
+  const SAFE_TAGS = new Set('div p span b strong i em u s strike sub sup br hr font table thead tbody tfoot tr td th caption colgroup col ul ol li h1 h2 h3 h4 h5 h6 blockquote pre code small big mark center img a figure figcaption'.split(' '));
+  const DROP_TAGS = 'script,style,iframe,frame,frameset,object,embed,applet,link,meta,base,form,input,button,textarea,select,option,svg,math,template,noscript,noembed,noframes,xmp,plaintext,title,head,audio,video,source,track,canvas,dialog,portal';
+  const SAFE_ATTRS = new Set(['style', 'color', 'face', 'size', 'align', 'valign', 'dir', 'lang', 'class', 'colspan', 'rowspan', 'width', 'height', 'border', 'cellpadding', 'cellspacing', 'title', 'alt', 'href', 'src', 'start', 'type', 'data-sec']);
+  const safeUrl = (v, img) => {
+    const u = String(v || '').replace(/[\u0000- \u007f-\u009f]+/g, '');
+    if (img) return /^data:image\/(png|jpe?g|gif|webp|bmp);base64,[a-z0-9+/=]+$/i.test(u) || /^https?:\/\//i.test(u) || /^blob:/i.test(u) ? v : '';
+    return /^(https?:|mailto:|tel:|#)/i.test(u) ? v : '';
+  };
   function sanitize(html) {
     const doc = new DOMParser().parseFromString(`<div>${html || ''}</div>`, 'text/html');
-    $$('script,style,iframe,object,embed,link,meta,form,input,button', doc).forEach(n => n.remove());
-    $$('*', doc).forEach(n => {
+    const root = doc.body.firstChild; if (!root) return '';
+    root.querySelectorAll(DROP_TAGS).forEach(n => n.remove());
+    for (const n of Array.from(root.querySelectorAll('*'))) {
+      if (!n.isConnected) continue;
+      const tag = n.localName;
+      if (!SAFE_TAGS.has(tag)) { n.replaceWith(...Array.from(n.childNodes)); continue; }   // unknown tag: keep its text
       for (const a of Array.from(n.attributes)) {
         const name = a.name.toLowerCase();
-        if (name.startsWith('on') || (['href', 'src'].includes(name) && /^\s*javascript:/i.test(a.value))) n.removeAttribute(a.name);
+        if (!SAFE_ATTRS.has(name)) { n.removeAttribute(a.name); continue; }
+        if (name === 'href' && !safeUrl(a.value)) n.removeAttribute(a.name);
+        else if (name === 'src' && !safeUrl(a.value, true)) n.removeAttribute(a.name);
+        else if (name === 'style' && /url\s*\(|expression|javascript:|@import|behavior|-moz-binding/i.test(a.value)) n.removeAttribute(a.name);
       }
-    });
-    return doc.body.firstChild.innerHTML;
+      if (tag === 'a' && n.getAttribute('href')) { n.setAttribute('target', '_blank'); n.setAttribute('rel', 'noopener noreferrer'); }
+    }
+    return root.innerHTML;
   }
   const plainText = html => String(html || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
   const hasText = html => !!String(html || '').replace(/<[^>]+>|&nbsp;|\*|\s/g, '');
@@ -602,6 +659,7 @@
       e.preventDefault();
       const u = e.target.u.value.trim(), p = e.target.p.value;
       if (!u) return;
+      if (pwProblem(p)) return toast(pwProblem(p), 'err');
       await DB.put('users', { UserName: u, PassHash: await hashPw(u, p), Role: 'Service' });
       toast('تم انشاء حساب خدمة النظام — انشئ بعده حسابات المدير والمستخدمين');
       render();
@@ -645,8 +703,11 @@
     $('#f').onsubmit = async e => {
       e.preventDefault();
       const u = e.target.u.value, p = e.target.p.value;
+      const wait = Throttle.wait();
+      if (wait) return toast(`محاولات خاطئة كثيرة — انتظر ${Math.ceil(wait / 1000)} ثانية`, 'err');
       const rec = await DB.get('users', u);
-      if (rec && rec.PassHash === await hashPw(u, p)) {
+      if (await verifyPw(rec, p)) {
+        Throttle.ok();
         S.user = { UserName: rec.UserName, Role: rec.Role };
         Store.sset('rw.user', JSON.stringify(S.user));
         Store.set('rw.lastUser', u);
@@ -655,7 +716,8 @@
         location.hash = 'home'; render();
       } else {
         await audit(u, 'Failed Login');
-        toast('اسم المستخدم او كلمة السر غير صحيحة', 'err');
+        const t = Throttle.fail();
+        toast(t.until && t.until > Date.now() ? `محاولات خاطئة كثيرة — تم القفل ${Math.ceil((t.until - Date.now()) / 1000)} ثانية` : 'اسم المستخدم او كلمة السر غير صحيحة', 'err');
         e.target.p.value = ''; e.target.p.focus();
       }
     };
@@ -3150,8 +3212,9 @@
     $('#f').onsubmit = async e => {
       e.preventDefault(); const f = e.target;
       const u = await DB.get('users', S.user.UserName);
-      if (u.PassHash !== await hashPw(u.UserName, f.o.value)) return toast('كلمة السر الحالية غير صحيحة', 'err');
+      if (!(await verifyPw(u, f.o.value))) return toast('كلمة السر الحالية غير صحيحة', 'err');
       if (f.n.value !== f.c.value) return toast('كلمتا السر غير متطابقتين', 'err');
+      if (pwProblem(f.n.value)) return toast(pwProblem(f.n.value), 'err');
       u.PassHash = await hashPw(u.UserName, f.n.value); await DB.put('users', u);
       toast('تم تغيير كلمة السر بنجاح'); go('home');
     };
@@ -3219,6 +3282,7 @@
       if (sa) sa.onsubmit = async e => {
         e.preventDefault(); const f = e.target; const u = f.u.value.trim();
         if (await DB.get('users', u)) return toast('الاسم مستخدم مسبقاً', 'err');
+        if (pwProblem(f.p.value)) return toast(pwProblem(f.p.value), 'err');
         await DB.put('users', { UserName: u, PassHash: await hashPw(u, f.p.value), Role: 'Service' });
         await Acct.log({ user: S.user.UserName, action: 'User changed', description: `انشاء حساب خدمة النظام ${u}` });
         toast('تم انشاء حساب خدمة النظام. اعدادات الخادم صارت متاحة له فقط.'); S.hasService = true; render();
@@ -3227,6 +3291,7 @@
         e.preventDefault(); const f = e.target; const u = f.u.value.trim();
         if (await DB.get('users', u)) return toast('المستخدم موجود مسبقا', 'err');
         if (f.r.value === 'Service' && !svc) return toast('لا يمكن انشاء حساب خدمة', 'err');
+        if (pwProblem(f.p.value)) return toast(pwProblem(f.p.value), 'err');
         await DB.put('users', { UserName: u, PassHash: await hashPw(u, f.p.value), Role: f.r.value, DisplayName: f.dn.value.trim(), SignTitle: f.tt.value.trim() });
         await Acct.log({ user: S.user.UserName, action: 'User changed', description: `اضافة ${u} (${ROLE_AR[f.r.value]})` });
         toast('تمت اضافة المستخدم'); routes.admin('users');
@@ -3236,6 +3301,7 @@
         b.onclick = async () => {
           const p = await showModal({ title: `تعيين كلمة سر لـ ${b.dataset.reset}`, input: { label: 'كلمة السر الجديدة', type: 'password' }, confirmText: 'حفظ' });
           if (!p) return;
+          if (pwProblem(p)) return toast(pwProblem(p), 'err');
           const u = await guard(b.dataset.reset); if (!u) return;
           u.PassHash = await hashPw(u.UserName, p);
           await DB.put('users', u);
@@ -3797,6 +3863,9 @@ service cloud.firestore {
       const email = $('#fbe', box).value.trim(), password = $('#fbw', box).value;
       if (!email || !password) return toast('اكتب بريد وكلمة سر حساب المزامنة', 'err');
       if (!navigator.onLine) return toast('الربط لاول مرة يحتاج انترنت. بعد ذلك يعمل البرنامج بدونه.', 'err');
+      const weak = [];
+      for (const usr of await DB.all('users')) if (await verifyPw(usr, '1234') || await verifyPw(usr, '123456')) weak.push(usr.UserName);
+      if (weak.length) return toast(`غيّر كلمة سر هذه الحسابات قبل الربط (كلمة سر افتراضية): ${weak.join('، ')}`, 'err');
       const btn = $('#fb-go', box); btn.disabled = true; $('#fb-msg', box).textContent = 'جاري الاتصال…';
       const st = await DB.enableFirebase({ config: conf, prefix: $('#fbp', box) ? $('#fbp', box).value.trim() : (cfg.prefix || ''), email, authMode: 'email' }, { email, password });
       btn.disabled = false;

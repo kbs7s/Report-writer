@@ -38,6 +38,21 @@ service cloud.firestore {{
   }}
 }}
 """)
+# The app is one self-contained file (inline scripts/styles/images), Firebase SDK from gstatic, data to googleapis.
+CSP = "; ".join([
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline' https://www.gstatic.com",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https:",
+    "font-src 'self' data:",
+    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://www.gstatic.com wss://*.firebaseio.com",
+    "frame-src 'self' blob: https://*.firebaseapp.com",
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+])
 no_cache = [{"key": "Cache-Control", "value": "no-cache"}]
 json.dump({
     "hosting": {
@@ -46,7 +61,14 @@ json.dump({
         "headers": [
             {"source": "**/*.@(html|js|webmanifest)", "headers": no_cache},
             {"source": "/", "headers": no_cache},
-            {"source": "**", "headers": [{"key": "X-Content-Type-Options", "value": "nosniff"}, {"key": "Referrer-Policy", "value": "no-referrer"}]},
+            {"source": "**", "headers": [
+                {"key": "X-Content-Type-Options", "value": "nosniff"},
+                {"key": "Referrer-Policy", "value": "no-referrer"},
+                {"key": "X-Frame-Options", "value": "DENY"},
+                {"key": "Permissions-Policy", "value": "camera=(), microphone=(), geolocation=(), payment=(), usb=()"},
+                {"key": "Cross-Origin-Opener-Policy", "value": "same-origin-allow-popups"},
+                {"key": "Content-Security-Policy", "value": CSP},
+            ]},
         ],
     },
     "firestore": {"rules": "firestore.rules"},

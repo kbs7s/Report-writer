@@ -80,7 +80,35 @@
     return out;
   }
   const clone = o => JSON.parse(JSON.stringify(o));
-  const normalize = t => deepMerge(base(t.type || 'report'), t);
+  /* Templates can arrive from imported files and other devices: every value that ends up inside CSS or an
+   * HTML attribute is coerced to its expected type (number / boolean / colour / font / alignment / image). */
+  const safeImg = v => (/^data:image\/(png|jpe?g|gif|webp|bmp);base64,[a-z0-9+/=]+$/i.test(String(v || '').replace(/\s+/g, '')) || /^https:\/\/[^"'<>\s]+$/i.test(String(v || '')) ? String(v).replace(/\s+/g, '') : '');
+  const COLOR = /^(#[0-9a-f]{3,8}|[a-z]{3,20}|rgba?\([\d\s.,%]+\))$/i;
+  const FONT = /^[\p{L}\p{N} ._-]{1,40}$/u;
+  function harden(t, def, key) {
+    if (Array.isArray(def)) return Array.isArray(t) ? t.map(x => (x && typeof x === 'object' ? harden(x, {}, '') : x)) : def;
+    if (def && typeof def === 'object') {
+      const out = {}; const src = t && typeof t === 'object' ? t : {};
+      for (const k of new Set([...Object.keys(def), ...Object.keys(src)])) { const pk = key ? key + '.' + k : k; out[k] = k in def ? harden(src[k], def[k], pk) : (src[k] && typeof src[k] === 'object' ? harden(src[k], {}, pk) : clean(pk, src[k])); }
+      return out;
+    }
+    if (typeof def === 'number') { const n = +t; return Number.isFinite(n) ? n : def; }
+    if (typeof def === 'boolean') return t == null ? def : !!t;
+    return clean(key, t == null ? def : t, def);
+  }
+  function clean(path, v, def = '') {
+    if (v == null) return v;
+    const k = String(path).split('.').pop();
+    if (typeof v !== 'string') return typeof v === 'number' || typeof v === 'boolean' ? v : def;
+    if (k === 'customCss') return v.replace(/</g, '');                                   // no way out of <style>
+    if (k === 'image') return safeImg(v);
+    if (k === 'align') return ['left', 'right', 'center', 'justify'].includes(v) ? v : (def || 'right');
+    if (/^theme\./.test(path) && ['accent', 'labelBg', 'border', 'text'].includes(k)) return COLOR.test(v.trim()) ? v.trim() : def;
+    if (k === 'font') return FONT.test(v) ? v : (def || 'Tahoma');
+    if (['mode', 'style', 'size', 'orientation', 'type', 'key', 'id'].includes(k)) return /^[\w-]{0,40}$/.test(v) ? v : def;
+    return v;  // free text: always passed through esc() when rendered
+  }
+  const normalize = t => { const b = base((t && t.type) === 'invoice' ? 'invoice' : 'report'); return harden(deepMerge(b, t || {}), b, ''); };
 
   /** built-ins (with stored overrides applied) + user templates */
   function list(stored) {
@@ -142,7 +170,7 @@
         info = `<table class="info"><tbody>${rows.map(r => `<tr>${r.map(x => `<td class="k">${esc(x.label)}</td><td${big(x.key)} dir="auto">${esc(value(x.key))}</td>`).join('')}${'<td class="k"></td><td></td>'.repeat(cols - r.length)}</tr>`).join('')}</tbody></table>`;
       }
     }
-    const img = (src, fallback) => src || fallback || '';
+    const img = (src, fallback) => safeImg(src) || safeImg(fallback) || '';
     let header = '';
     if (tpl.header.mode === 'image') header = `<img class="hdr" src="${img(tpl.header.image, ctx.images.header)}" alt=""${tpl.header.heightMm ? ` style="height:${tpl.header.heightMm}mm;object-fit:contain"` : ''}>`;
     else if (tpl.header.mode === 'text') header = `<div class="hdr-text" style="text-align:${tpl.header.align}">${tpl.header.logo ? `<img class="logo" src="${img('', ctx.images.logo)}" alt="">` : ''}
@@ -154,7 +182,7 @@
     const sg = tpl.signature, s = ctx.sign || {};
     const signName = sg.mode === 'text' || sg.mode === 'template' ? (sg.name || s.name) : (s.name || sg.name);
     const signTitle = sg.mode === 'text' || sg.mode === 'template' ? (sg.title || s.title) : (s.title || sg.title);
-    const signImg = sg.mode === 'template' ? sg.image : sg.mode === 'text' ? '' : (s.image || '');
+    const signImg = safeImg(sg.mode === 'template' ? sg.image : sg.mode === 'text' ? '' : (s.image || ''));
     const signature = sg.show ? `<div class="sign" style="text-align:${sg.align}">
         ${sg.label ? `<div class="sl">${esc(sg.label)}</div>` : ''}
         ${signImg ? `<img class="sig-img" src="${signImg}" alt="">` : ''}
@@ -165,7 +193,7 @@
     const atts = (ctx.attachments || []).filter(a => a.dataUrl);
     const photos = tpl.type === 'report' && tpl.images.show && atts.length ? `<div class="photos">
         ${tpl.images.title ? `<div class="ph-title">${esc(tpl.images.title)}</div>` : ''}
-        <div class="ph-grid" style="grid-template-columns:repeat(${Math.max(1, +tpl.images.perRow || 2)},1fr)">${atts.map(a => `<figure><img src="${a.dataUrl}" alt="" style="max-height:${+tpl.images.maxHeightMm || 75}mm">${tpl.images.captions && a.caption ? `<figcaption dir="auto">${esc(a.caption)}</figcaption>` : ''}</figure>`).join('')}</div></div>` : '';
+        <div class="ph-grid" style="grid-template-columns:repeat(${Math.max(1, +tpl.images.perRow || 2)},1fr)">${atts.filter(a => safeImg(a.dataUrl)).map(a => `<figure><img src="${safeImg(a.dataUrl)}" alt="" style="max-height:${+tpl.images.maxHeightMm || 75}mm">${tpl.images.captions && a.caption ? `<figcaption dir="auto">${esc(a.caption)}</figcaption>` : ''}</figure>`).join('')}</div></div>` : '';
     const footH = tpl.footer.mode === 'none' ? 0 : (+tpl.footer.heightMm || 14);
     const css = `
       #${id}{color:${th.text};font-family:'${th.font}',Tahoma,Arial,sans-serif;font-size:${th.size}px;direction:rtl;background:#fff;position:relative}

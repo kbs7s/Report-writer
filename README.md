@@ -178,6 +178,15 @@ The app is then served at `https://<project-id>.web.app` and can be installed. W
 
 The sync password is never stored by the app; Firebase keeps the signed-in session on the device. The free Spark plan (50k reads, 20k writes per day, 1 GB) is normally enough for one clinic. Per-device data (backups, learning statistics, the outbox) is never uploaded.
 
+## Login, hidden maintenance account, error notifications
+
+- **Login:** the user name is typed; no list of accounts is shown and the last user is not remembered.
+- **Maintenance (Service) account:** invisible to everyone else. It does not appear in the users list or in the login and audit logs of managers and members. The URL `#maintenance` redirects other roles home without any hint that the page exists.
+- **«الصيانة والاخطاء» page:** for the Service account only. It shows:
+  - device status: build stamp, database, sync, offline mode, storage use and protection, record counts, login lockout
+  - maintenance tools: protect storage, sync now, unlock login, re-learn the dictionary, update the app, and links to Firebase, backup and users
+  - **error notifications:** JS errors, failed promises, page errors, sync errors and error messages shown to users. They are kept per device (last 300) and can be exported or cleared. A menu badge shows new errors, and the Service account is alerted on login.
+
 ## Security
 
 Tested with attack payloads in Chromium (`tests/templates.test.js` plus the browser suite).

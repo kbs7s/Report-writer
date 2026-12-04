@@ -48,6 +48,7 @@
   function toast(msg, type = 'ok') {
     const t = $('#toast');
     const cls = type === true || type === 'err' ? 'err' : type === 'info' ? '' : 'ok';
+    if (cls === 'err' && typeof ErrLog !== 'undefined' && !/^تنبيه صيانة/.test(msg)) ErrLog.add('message', msg);
     t.textContent = msg;
     t.className = 'no-print show ' + cls;
     clearTimeout(toast._t);
@@ -294,7 +295,7 @@
   const canSeeServer = () => isService() || (isAdmin() && !S.hasService);
   // Member (مستخدم) role: register patients, find old reports, write/print reports — nothing else.
   const MEMBER_ROUTES = new Set(['home', 'new', 'today', 'search', 'write', 'password', 'signature', 'library']);
-  const canRoute = r => isAdmin() || MEMBER_ROUTES.has(r);
+  const canRoute = r => (r === 'maintenance' ? isService() : isAdmin() || MEMBER_ROUTES.has(r));
   const canViewArchive = () => isAdmin();
   const Spell = RW_Spell.createEngine();
   const Dict = RW_Dict.createDict(DB);
@@ -425,6 +426,28 @@
   const digits = v => String(v || '').replace(/\D/g, '').slice(-10);
   const normName = v => RW_Spell.normArabic(String(v || '').trim().replace(/\s+/g, ' '));
 
+  /* ================= Error notifications (maintenance) =================
+   * Every unexpected error on this device is kept (last 300) for the maintenance account: JS errors,
+   * failed promises, page errors, sync errors and error messages shown to users. */
+  const ErrLog = {
+    KEY: 'rw.errors',
+    all() { try { return JSON.parse(Store.get(this.KEY, '[]')) || []; } catch (e) { return []; } },
+    save(list) { Store.set(this.KEY, JSON.stringify(list.slice(-300))); },
+    add(kind, msg, extra = {}) {
+      msg = String(msg || '').slice(0, 500); if (!msg) return;
+      const list = this.all(); const last = list[list.length - 1];
+      if (last && last.msg === msg && last.kind === kind && Date.now() - new Date(last.t).getTime() < 5000) { last.n = (last.n || 1) + 1; this.save(list); return; }
+      list.push({ t: new Date().toISOString(), kind, msg, stack: String(extra.stack || '').slice(0, 1500), route: location.hash || '#home', user: (S && S.user && S.user.UserName) || '', seen: false });
+      this.save(list); this.badge();
+    },
+    unseen() { return this.all().filter(x => !x.seen).length; },
+    markSeen() { const l = this.all(); l.forEach(x => { x.seen = true; }); this.save(l); this.badge(); },
+    clear() { this.save([]); this.badge(); },
+    badge() { const b = document.getElementById('maint-badge'); if (b) { const n = this.unseen(); b.textContent = n; b.classList.toggle('hidden', !n); } },
+  };
+  window.addEventListener('error', e => { if (e && e.message) ErrLog.add('js', e.message, { stack: e.error && e.error.stack ? e.error.stack : `${e.filename || ''}:${e.lineno || ''}` }); });
+  window.addEventListener('unhandledrejection', e => { const r = e && e.reason; ErrLog.add('promise', (r && r.message) || String(r), { stack: r && r.stack }); });
+
   /* ================= Router ================= */
   const routes = {};
   const NAV = [
@@ -440,6 +463,7 @@
     ['admin', 'ادوات النظام', 'admin', true],
     ['signature', 'توقيعي', 'pen'],
     ['password', 'تغير كلمة السر', 'key'],
+    ['maintenance', 'الصيانة والاخطاء', 'lock'],
   ];
   const PAGE_TITLES = {
     home: 'الواجهة الرئيسية',
@@ -457,6 +481,7 @@
     closing: 'إغلاق الشهر والأرشيف الشهري',
     archive: 'الأرشيف الشهري',
     password: 'تغير كلمة السر',
+    maintenance: 'الصيانة واشعارات الاخطاء',
   };
 
   async function refreshNavBadge() {
@@ -473,6 +498,8 @@
   function updateSyncBadge() {
     const b = $('#backend-badge'); if (!b) return;
     const st = DB.sync;
+    if (DB.cloud && st.error && st.error !== updateSyncBadge.lastErr) ErrLog.add('sync', st.error);
+    updateSyncBadge.lastErr = st.error;
     if (!DB.cloud) { b.textContent = 'محلي'; b.className = 'badge local'; b.title = 'البيانات محفوظة على هذا الجهاز'; return; }
     if (S.user && !canSeeServer()) { // managers and members: simple status, no server details
       b.onclick = () => DB.syncNow(); b.style.cursor = 'pointer';
@@ -542,11 +569,14 @@
         ${ICO[ico]}
         <span class="nav-label">${t}</span>
         ${h === 'today' ? '<span id="today-pending-badge" class="nav-badge hidden num">0</span>' : ''}
+        ${h === 'maintenance' ? '<span id="maint-badge" class="nav-badge hidden num">0</span>' : ''}
       </a>`).join('');
     $('#topbar-title').textContent = PAGE_TITLES[name] || 'الواجهة الرئيسية';
+    ErrLog.badge();
 
     const fn = routes[name] || routes.home;
     if (routes[name] && !canRoute(name)) {
+      if (name === 'maintenance') { location.replace('#home'); return; }   // hidden: no hint that it exists
       toast('هذه الصفحة متاحة للمدير فقط. صلاحيات المستخدم: تسجيل مريض، البحث في التقارير، كتابة التقرير.', 'err');
       location.replace('#home');
       return;
@@ -557,6 +587,7 @@
       await refreshNavBadge();
     } catch (e) {
       console.error(e);
+      ErrLog.add('page', `${name}: ${errMsg(e)}`, { stack: e && e.stack });
       view().innerHTML = `<div class="card">حدث خطأ: ${esc(e.message)}</div>`;
     }
   }
@@ -687,9 +718,9 @@
           <p class="login-sub">مستشفى الشفاء الاهلي — نظام كتابة التقارير الطبية</p>
           <form id="f" class="grid" style="grid-template-columns:1fr">
             <div class="field"><label>اسم المستخدم</label>
-              <select name="u" autocomplete="username">${users.map(u => `<option>${esc(u.UserName)}</option>`).join('')}</select></div>
+              <input name="u" autocomplete="username" required autocapitalize="off" spellcheck="false" placeholder="اكتب اسم المستخدم" dir="auto"></div>
             <div class="field"><label>كلمة السر</label>
-              <div class="pw-wrap"><input name="p" type="password" autocomplete="current-password" autofocus placeholder="ادخل كلمة السر">
+              <div class="pw-wrap"><input name="p" type="password" autocomplete="current-password" required placeholder="ادخل كلمة السر">
               <button type="button" class="pw-toggle" title="اظهار / اخفاء">${ICO.eye}</button></div>
             </div>
             <button class="btn" style="width:100%;padding:10px">الدخول الى النظام</button>
@@ -697,12 +728,11 @@
           ${DB.cloud && DB.sync.needsLogin ? '<p class="tiny" style="color:var(--amber);margin-top:12px">المزامنة متوقفة حتى يعيد المدير تسجيل الدخول لحساب Firebase. العمل محلياً مستمر.</p>' : ''}
         </div>
       </div>`;
-    const last = Store.get('rw.lastUser');
-    if (last && users.some(u => u.UserName === last)) $('#f').u.value = last;
-    $('#f').p.focus();
+    void users;
+    $('#f').u.focus();
     $('#f').onsubmit = async e => {
       e.preventDefault();
-      const u = e.target.u.value, p = e.target.p.value;
+      const u = e.target.u.value.trim(), p = e.target.p.value;
       const wait = Throttle.wait();
       if (wait) return toast(`محاولات خاطئة كثيرة — انتظر ${Math.ceil(wait / 1000)} ثانية`, 'err');
       const rec = await DB.get('users', u);
@@ -710,9 +740,10 @@
         Throttle.ok();
         S.user = { UserName: rec.UserName, Role: rec.Role };
         Store.sset('rw.user', JSON.stringify(S.user));
-        Store.set('rw.lastUser', u);
+        Store.set('rw.lastUser', '');
         await audit(u, 'Successful Login');
         reloadDictionary().catch(() => {});
+        if (rec.Role === 'Service') { const n = ErrLog.unseen(); if (n) setTimeout(() => toast(`تنبيه صيانة: ${n} خطأ جديد — صفحة الصيانة`, 'err'), 600); }
         location.hash = 'home'; render();
       } else {
         await audit(u, 'Failed Login');
@@ -3241,10 +3272,71 @@
     await (adminTabs[tab] || adminTabs.users)($('#tab'), sub);
   };
 
+  routes.maintenance = async function () {
+    if (!isService()) { location.replace('#home'); return; }
+    const errs = ErrLog.all().slice().reverse();
+    const KIND = { js: 'خطأ برمجي', promise: 'عملية لم تكتمل', page: 'خطأ في صفحة', sync: 'المزامنة', message: 'رسالة خطأ للمستخدم' };
+    const counts = {}; for (const st of ['patients', 'users', 'referenceReports', 'attachments', 'activityLog', 'backups', 'outbox']) { try { counts[st] = (await DB.all(st)).length; } catch (e) { counts[st] = '—'; } }
+    let est = null; try { est = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : null; } catch (e) { /* ignore */ }
+    let persisted = false; try { persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false; } catch (e) { /* ignore */ }
+    const sw = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration().catch(() => null) : null;
+    const st = DB.sync || {};
+    const mb = n => (n / 1048576).toFixed(1) + ' MB';
+    const lock = Throttle.state();
+    view().innerHTML = `
+      <div class="page-head"><h1>الصيانة واشعارات الاخطاء</h1><span class="badge fb">حساب خدمة النظام فقط — مخفي عن باقي المستخدمين</span></div>
+      <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px">
+        <div class="card"><h2>حالة النظام على هذا الجهاز</h2>
+          <table class="list kv"><tbody>
+            <tr><td>نسخة البرنامج</td><td class="ltr-inline">${esc(document.documentElement.dataset.build || '—')}</td></tr>
+            <tr><td>قاعدة البيانات</td><td>IndexedDB — ${DB.cloud ? 'مربوطة بـ Firebase' : 'محلية فقط'}</td></tr>
+            <tr><td>المزامنة</td><td>${!DB.cloud ? '—' : st.connected ? 'متصلة' : 'غير متصلة'}${st.pending ? ` · ${st.pending} بانتظار الرفع` : ''}${st.conflicts ? ` · ${st.conflicts} تعارض` : ''}${st.error ? `<br><small class="muted ltr-inline">${esc(st.error)}</small>` : ''}</td></tr>
+            <tr><td>الانترنت</td><td>${navigator.onLine ? 'متصل' : 'غير متصل'}</td></tr>
+            <tr><td>العمل بدون انترنت (Service Worker)</td><td>${sw ? 'مفعّل' : location.protocol === 'file:' ? 'غير متاح عند فتح الملف مباشرة' : 'غير مفعّل'}</td></tr>
+            <tr><td>مساحة التخزين</td><td>${est ? `${mb(est.usage || 0)} من ${mb(est.quota || 0)}` : '—'} · ${persisted ? 'محمية من الحذف التلقائي' : '<span style="color:var(--amber)">غير محمية</span>'}</td></tr>
+            <tr><td>السجلات</td><td class="num">مرضى ${counts.patients} · مستخدمين ${counts.users} · مكتبة ${counts.referenceReports} · صور ${counts.attachments} · نسخ احتياطية ${counts.backups} · صندوق الرفع ${counts.outbox}</td></tr>
+            <tr><td>قفل الدخول على هذا الجهاز</td><td>${lock.n ? `${lock.n} محاولة خاطئة${lock.until > Date.now() ? ' — مقفل الآن' : ''}` : 'لا يوجد'}</td></tr>
+          </tbody></table>
+        </div>
+        <div class="card"><h2>اعدادات وادوات الصيانة</h2>
+          <div class="maint-actions">
+            <button class="btn ghost" id="m-persist" ${persisted ? 'disabled' : ''}>حماية التخزين من الحذف التلقائي</button>
+            <button class="btn ghost" id="m-sync" ${DB.cloud ? '' : 'disabled'}>مزامنة الآن</button>
+            <button class="btn ghost" id="m-unlock" ${lock.n ? '' : 'disabled'}>فك قفل الدخول على هذا الجهاز</button>
+            <button class="btn ghost" id="m-relearn">اعادة تعلم القاموس من كل التقارير</button>
+            <button class="btn ghost" id="m-update" ${sw ? '' : 'disabled'}>تحديث البرنامج (تنزيل آخر نسخة)</button>
+            <a class="btn ghost" href="#admin/firebase">اعدادات Firebase والخادم</a>
+            <a class="btn ghost" href="#admin/backup">النسخ الاحتياطي والاستعادة</a>
+            <a class="btn ghost" href="#admin/users">المستخدمين وكلمات السر</a>
+          </div>
+        </div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <div class="row"><h2 style="margin:0">اشعارات الاخطاء <span class="badge num">${errs.length}</span></h2><span class="spacer"></span>
+          <button class="btn small ghost" id="m-export" ${errs.length ? '' : 'disabled'}>تصدير</button>
+          <button class="btn small red" id="m-clear" ${errs.length ? '' : 'disabled'}>مسح السجل</button></div>
+        <p class="muted tiny">تسجل على هذا الجهاز فقط (آخر 300). الجديد مميز بلون.</p>
+        <div class="table-wrap"><table class="list"><thead><tr><th>الوقت</th><th>النوع</th><th>الرسالة</th><th>الصفحة</th><th>المستخدم</th></tr></thead><tbody>
+          ${errs.map((x, i) => `<tr class="${x.seen ? '' : 'err-new'}">
+            <td class="num">${fmtTs(x.t)}${x.n > 1 ? ` <span class="badge">×${x.n}</span>` : ''}</td><td>${esc(KIND[x.kind] || x.kind)}</td>
+            <td><div dir="auto">${esc(x.msg)}</div>${x.stack ? `<details><summary class="tiny">التفاصيل</summary><pre class="ltr tiny" style="white-space:pre-wrap">${esc(x.stack)}</pre></details>` : ''}</td>
+            <td class="ltr-inline tiny">${esc(x.route)}</td><td>${esc(x.user)}</td></tr>`).join('') || `<tr><td colspan="5" class="empty-state">${ICO.check}<p>لا توجد اخطاء مسجلة</p></td></tr>`}
+        </tbody></table></div>
+      </div>`;
+    ErrLog.markSeen();
+    $('#m-persist').onclick = async () => { const ok = navigator.storage && navigator.storage.persist ? await navigator.storage.persist() : false; toast(ok ? 'تمت حماية التخزين' : 'المتصفح لم يسمح — ثبّت البرنامج كتطبيق ثم اعد المحاولة', ok ? 'ok' : 'err'); routes.maintenance(); };
+    $('#m-sync').onclick = async () => { await DB.syncNow(); toast('تمت المزامنة'); routes.maintenance(); };
+    $('#m-unlock').onclick = () => { Throttle.ok(); toast('تم فك القفل'); routes.maintenance(); };
+    $('#m-relearn').onclick = async e => { e.target.disabled = true; const lib = await DB.all('referenceReports'); const r = await Dict.learnFromReports([...(await DB.all('patients')), ...lib.map(x => ({ RTXT: x.Html }))], Spell); await reloadDictionary(); toast(`تم: ${r.scanned} تقرير، ${r.candidates} كلمة جديدة للمراجعة`); e.target.disabled = false; };
+    $('#m-update').onclick = async () => { try { await sw.update(); toast('تم فحص التحديث — اعد فتح البرنامج لتطبيق النسخة الجديدة'); } catch (er) { toast(errMsg(er), 'err'); } };
+    $('#m-export').onclick = () => download(`errors-${today()}.json`, JSON.stringify(ErrLog.all(), null, 2), 'application/json');
+    $('#m-clear').onclick = async () => { if (await showModal({ title: 'مسح سجل الاخطاء', message: 'مسح كل الاخطاء المسجلة على هذا الجهاز؟', confirmText: 'مسح', danger: true })) { ErrLog.clear(); routes.maintenance(); } };
+  };
+
   const adminTabs = {
     async users(el) {
-      const users = await DB.all('users');
       const svc = isService();
+      const users = (await DB.all('users')).filter(u => svc || u.Role !== 'Service');   // service accounts stay hidden
       const roleOpts = sel => ['Member', 'Admin', ...(svc ? ['Service'] : [])].map(r => `<option value="${r}" ${r === sel ? 'selected' : ''}>${ROLE_AR[r]}</option>`).join('');
       const locked = u => u.Role === 'Service' && !svc;   // managers cannot touch service accounts
       el.innerHTML = `
@@ -3342,7 +3434,8 @@
     },
 
     async audit(el) {
-      const rows = (await DB.all('audit')).sort((a, b) => String(b.Timestamp).localeCompare(String(a.Timestamp)));
+      const hidden = isService() ? new Set() : new Set((await DB.all('users')).filter(u => u.Role === 'Service').map(u => u.UserName));
+      const rows = (await DB.all('audit')).filter(r => !hidden.has(r.UserName)).sort((a, b) => String(b.Timestamp).localeCompare(String(a.Timestamp)));
       el.innerHTML = `<div class="card row"><input id="au" placeholder="تصفية حسب المستخدم..."><input id="ad" type="date"><span class="spacer"></span><span class="badge num" id="ac"></span></div>
         <div class="table-wrap"><table class="list"><thead><tr><th>المستخدم</th><th>الوقت</th><th>الحالة</th></tr></thead><tbody id="ab"></tbody></table></div>`;
       const draw = () => {
@@ -3360,7 +3453,8 @@
     },
 
     async activity(el) {
-      const rows = (await DB.all('activityLog')).sort((a, b) => b.Timestamp.localeCompare(a.Timestamp));
+      const hidden = isService() ? new Set() : new Set((await DB.all('users')).filter(u => u.Role === 'Service').map(u => u.UserName));
+      const rows = (await DB.all('activityLog')).filter(r => !hidden.has(r.User)).sort((a, b) => b.Timestamp.localeCompare(a.Timestamp));
       const actions = [...new Set(rows.map(r => r.Action))];
       el.innerHTML = `<div class="card row">
           <select id="ac-a"><option value="">كل العمليات</option>${actions.map(a => `<option value="${esc(a)}">${esc(ACTION_AR[a] || a)}</option>`).join('')}</select>

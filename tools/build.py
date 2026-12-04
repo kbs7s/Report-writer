@@ -36,6 +36,9 @@ def build(out_path, css_files=CSS_FILES, js_files=JS_FILES):
         mime = "image/png" if rel.endswith(".png") else "image/jpeg"
         html = html.replace(f"@@IMG:{name}@@", f"data:{mime};base64," + base64.b64encode(p.read_bytes()).decode())
     assert "@@" not in html.replace("@@ ", ""), "unresolved placeholder"
+    import hashlib  # build stamp shown on the maintenance page (content hash: same sources -> same stamp)
+    stamp = hashlib.sha1(html.encode("utf-8")).hexdigest()[:10]
+    html = html.replace('<html lang="ar" dir="rtl" data-theme="light">', f'<html lang="ar" dir="rtl" data-theme="light" data-build="build {stamp}">', 1)
     pathlib.Path(out_path).write_text(html, encoding="utf-8")
     return html
 

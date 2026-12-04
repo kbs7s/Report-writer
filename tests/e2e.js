@@ -72,8 +72,9 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   p.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
   await p.addInitScript(() => { window.print = () => { window.__printed = (window.__printed || 0) + 1; }; });
   await p.goto(URL);
-  await p.waitForSelector('select[name=u]');
-  const login = async (u, pw) => { await p.selectOption('select[name=u]', u); await p.fill('input[name=p]', pw); await p.click('#f button.btn'); await p.waitForSelector('.hero-card'); };
+  await p.waitForSelector('#f input[name=u]');
+  check('login screen does not list user names (typed only)', !(await p.$('select[name=u]')) && !(await p.textContent('#f')).includes('member'));
+  const login = async (u, pw) => { await p.fill('#f input[name=u]', u); await p.fill('input[name=p]', pw); await p.click('#f button.btn'); await p.waitForSelector('.hero-card'); };
   await login('admin', '1234');
 
   console.log('Test A — existing data');
@@ -552,20 +553,34 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   check('after a service account exists, the manager no longer sees Firebase', !tabs.includes('Firebase'));
   await p.goto(URL + '#admin/firebase'); await p.waitForTimeout(500);
   check('manager blocked from #admin/firebase', !/#admin\/firebase/.test(p.url()));
-  check('manager cannot edit the service account', (await p.textContent('#tab')).includes('حساب خدمة — للقراءة فقط'));
+  check('service account is invisible to the manager (users list)', !(await p.textContent('#tab')).includes('service'));
+  await p.goto(URL + '#admin/audit'); await p.waitForSelector('#ab');
+  check('service logins hidden from the manager\'s login log', !(await p.textContent('#ab')).includes('service'));
+  await p.goto(URL + '#maintenance'); await p.waitForTimeout(400);
+  check('manager has no maintenance page (redirected, no menu item)', !/#maintenance/.test(p.url()) && !(await p.textContent('#nav')).includes('الصيانة'));
   const roleOpts = await p.$$eval('#add select[name=r] option', o => o.map(x => x.value));
   check('manager cannot create service accounts', !roleOpts.includes('Service'));
-  await p.click('[data-action="logout"]'); await p.waitForSelector('select[name=u]');
+  await p.click('[data-action="logout"]'); await p.waitForSelector('#f input[name=u]');
   await login('service', 'svc-2026x');
   await p.goto(URL + '#admin/firebase'); await p.waitForSelector('#fb-connect');
   check('system service account sees Firebase & server settings', (await p.textContent('.tabs')).includes('Firebase'));
   await p.goto(URL + '#admin/users'); await p.waitForSelector('#add');
   check('service account can create any role (incl. service)', (await p.$$eval('#add select[name=r] option', o => o.map(x => x.value))).includes('Service'));
-  await p.click('[data-action="logout"]'); await p.waitForSelector('select[name=u]');
+  check('service account sees maintenance in its menu', (await p.textContent('#nav')).includes('الصيانة'));
+  await p.evaluate(() => { setTimeout(() => { throw new Error('test failure in module X'); }, 0); Promise.reject(new Error('lost promise Y')); });
+  await p.waitForTimeout(400);
+  check('errors on the device are counted on the maintenance menu badge', +(await p.textContent('#maint-badge')) >= 2);
+  await p.goto(URL + '#maintenance'); await p.waitForSelector('#m-clear');
+  const mt = await p.textContent('#view');
+  check('maintenance page: system status + error notifications', mt.includes('حالة النظام') && mt.includes('test failure in module X') && mt.includes('lost promise Y') && /build [0-9a-f]{10}/.test(mt));
+  await p.screenshot({ path: path.join(OUT, 'M-maintenance.png'), fullPage: true });
+  await p.goto(URL + '#home'); await p.waitForSelector('.hero-card');
+  check('opened errors are marked as seen (badge cleared)', await p.$eval('#maint-badge', b => b.classList.contains('hidden')));
+  await p.click('[data-action="logout"]'); await p.waitForSelector('#f input[name=u]');
   await login('admin', 'Shifaa-2026');
 
   console.log('Member permissions');
-  await p.click('[data-action="logout"]'); await p.waitForSelector('select[name=u]');
+  await p.click('[data-action="logout"]'); await p.waitForSelector('#f input[name=u]');
   await p.evaluate(async h => { const u = await DB.get('users', 'member'); u.PassHash = h; await DB.put('users', u); }, sha('rw::member::m1'));
   await login('member', 'm1');
   const nav = await p.textContent('#nav');
@@ -592,7 +607,7 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   await p.check('#in-rtxt'); await p.fill('#q', 'trichilemmal'); await p.waitForTimeout(400);
   check('member can search old reports by report text', (await p.$$('#res tbody tr')).length >= 1 && await p.isVisible('#res a[href^="#write/"]') && !(await p.isVisible('#res a[href^="#edit/"]')));
 
-  const relevant = errors.filter(e => !/favicon|ERR_FILE_NOT_FOUND|net::ERR_INTERNET_DISCONNECTED|ERR_NAME_NOT_RESOLVED/.test(e));
+  const relevant = errors.filter(e => !/favicon|ERR_FILE_NOT_FOUND|net::ERR_INTERNET_DISCONNECTED|ERR_NAME_NOT_RESOLVED|test failure in module X|lost promise Y/.test(e));   // the last two are triggered on purpose (maintenance test)
   check('no JavaScript errors during the run', relevant.length === 0, relevant);
   await browser.close();
   console.log(`\n${pass} passed, ${fail} failed — screenshots in ${OUT}`);

@@ -339,3 +339,10 @@ body.writing-focus .ws3 .editor { min-height: calc(100vh - 190px); }
 .ac-item > span:nth-child(2) { flex: 1; }
 .ac-item.on, .ac-item:hover { background: var(--brand-soft); }
 .ac-hint { font-size: 11px; color: var(--text-3, #888); padding: 3px 8px 1px; border-top: 1px solid var(--border); margin-top: 3px; }
+
+/* maintenance page */
+.maint-actions { display: flex; flex-direction: column; gap: 6px; }
+.maint-actions .btn { justify-content: flex-start; width: 100%; }
+tr.err-new td { background: var(--red-soft, #fdecec); }
+table.kv td:first-child { color: var(--text-2); white-space: nowrap; width: 1%; padding-inline-end: 14px; }
+table.kv td + td { white-space: normal; overflow-wrap: anywhere; }

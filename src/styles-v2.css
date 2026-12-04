@@ -317,3 +317,4 @@ body.writing-focus .ws3 .editor { min-height: calc(100vh - 190px); }
   .ws3[data-mpanel="lib"] #side-assist, .ws3[data-mpanel="lib"] #side-preview { display: none !important; }
   .ws3[data-mpanel="assist"] #side-lib, .ws3[data-mpanel="preview"] #side-lib { display: none !important; }
 }
+.modal-box p { white-space: pre-line; }

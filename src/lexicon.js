@@ -124,6 +124,38 @@ window.RW_LEXICON = (function () {
       ostiomeatal patellofemoral pelviureteric periappendiceal pericholecystic perinephric phasic pneumatized radicles radicular
       subchorionic sulci tibiofemoral transabdominal transvaginal vacuo valsalva vascularity retroverted hilum hila crl tirads
       echogenic echogenicity fibroadenomas follicles hepatomegaly hydroureteronephrosis kub retroperitoneum sonographic`,
+    // valid terms used in the department's own reports (checked by hand against the 3,928-report corpus)
+    corpus: `
+      abdominis acromio adenomyotic amylase anteriorly antral aplasia areolar articularis ataxia bibasal bicipital biloma blount bosniak
+      branchial bronchiectatic bronchiolitic bronchogram bronchoscopy bronchovascular budd calcific calculous calvarial capitulum capsulated
+      cardiomediastinal cauda cava cavitary centrum cerebritis chiari chiasma chondral chondroid coeliac codominant compressive conal
+      conjunctival consolidative cortically coxa craniofacial cystectomy diverticular dorsum drainable dysphagia emboli encasement
+      encephalomalacic endometriomas endometritis enteric equina extracapsular extracranial extradural extrahepatic extraocular extraosseous
+      extrauterine fasciitis ficat fistulous flavum flexion flexure gleno goitrous granulosa gynecologic haemorrhagic hernial hiatal hindfoot
+      hypochondrial hypoenhancing hypotension hypoxic idiopathic ileus incisional incus infarcted infective infraumbilical infrarenal
+      insertional instillation internus intestinalis intradural intraductal intraligamentous intrameniscal intraocular intraosseous
+      intrasubstance intraspinal intravesical inversus isoattenuating leftward levator ligation lingular lipase liquefactive lobular
+      loculation luminal luteum lytic magna mal masticator maximus medius modic morphologically mucinous mucoid multilocular multiphasic
+      myelination myelographic myelomalacic myelopathic myxoid neoplasia nidus nonspecific oophorectomy opacified opacifies osteoarthritic
+      osteoid osteolytic osteopenic ovale overdistended paramedian paraovarian parapharyngeal parasellar paraseptal paratracheal
+      paraumbilical parauterine parieto patency pellucidum pelvi perigastric perinatal periorbital perirectal perisylvian periarticular
+      pericyst physiologic plantaris pneumonic polypoidal porta postmenopausal preperitoneal proptosis pulsion pyelitis radialis
+      radiocarpal radiological radiosurgery rami ramus rathke recti rectus reparative restaging retractile retrocecal retropulsed
+      sacralization salpingo schmorl schmorls septate sequelae situs sinogram spasticity sphincteric spiculated spondylitic spondylotic
+      sternomastoid stromal subarticular subcortical subendometrial subglottic subhepatic submental submucosal subpleural subsegmental
+      subserosal sulcal supraorbital suprapubic tarsi tegmen temporo tendinopathic tendinous tentorial tracheostomy transection tubo
+      tympani ulcerative urinoma valvular vasculitic vergae visualised characterised workup oedema plicae mullerian hydroureters
+      callosum hypertensive staghorn ostiomeatal osteomeatal
+      semiovale intracavitary gliotic pelvicalyceal supralevator temporoparietal intersphincteric extrasphincteric transsphincteric
+      suprasphincteric cannulation seromas pansinusitis interlobular pilar malunion malrotated angiomas partum spondylodiscitis duodenitis
+      leptomeningeal proteinaceous hysterosalpingography femorotibial sequestrated cutaneous endoscopy achalasia polycystic prolactin
+      hemoperitoneal hemoperitoneum pneumobilia vesicoureteric arthroscopic pedunculated nephrogram histopathological rectosigmoid
+      abdominopelvic colostomy frontoparietal parametrial centrilobular hysteroscopy cavum ischioanal aortopulmonary cerebrovascular
+      follicular amenorrhea mesorectal urogram bronchogenic extravasation juxtacortical anastomosis convexities fibromuscular lumpectomy
+      endocervical carpometacarpal aortomesenteric pneumomediastinum tracheobronchial anterolateral capsuloligamentous posteromedial
+      hematuria pyosalpinx ulnocarpal oculomotor squamous endoscopic trabeculation pachymeningeal mellitus laparoscopic fasciopathy
+      hematosalpinx tibiotalar cystadenofibroma appendicular osteoblastoma ipsilateral fibrocartilage neurogenic pneumocephalus nabothian
+      dysraphism diverticulation spondylodegenerative`,
     terms: `
       ampullary anticoagulation apposition biopsy calcaneofibular cholecystectomy craniotomy decompression differential discectomy
       encephalomalacia endplate endplates excision fna fixation follow fusion hysterectomy intramuscular laminectomy mastectomy
@@ -154,9 +186,58 @@ window.RW_LEXICON = (function () {
     sacn: 'scan', peumnonitis: 'pneumonitis', atlectatic: 'atelectatic', astorocytoma: 'astrocytoma', thrombtic: 'thrombotic',
     desnity: 'density', hypodens: 'hypodense', thses: 'these', wavey: 'wavy', stong: 'strong', homogenus: 'homogeneous',
     heterogenus: 'heterogeneous', hemorrage: 'hemorrhage', haemorrage: 'haemorrhage', seller: 'sellar', menisus: 'meniscus',
-    effussion: 'effusion', efusion: 'effusion', oedema: 'edema', hydronephrosos: 'hydronephrosis', parenchma: 'parenchyma',
-    esionphlic: 'eosinophilic', spinatous: 'supraspinatus', sphentric: 'sphincteric',
+    effussion: 'effusion', efusion: 'effusion', hydronephrosos: 'hydronephrosis', parenchma: 'parenchyma',
+    esionphlic: 'eosinophilic', spinatous: 'spinatus', sphentric: 'sphincteric',
+    // verified misspellings from the department's 3,928 reports (always suggestions; never applied automatically)
+    ascitis: 'ascites', circumferntial: 'circumferential', circumferntail: 'circumferential', urinarybladder: 'urinary bladder', nodulaity: 'nodularity',
+    apperas: 'appears', appeas: 'appears', pylitis: 'pyelitis', truma: 'trauma', doudenum: 'duodenum', pitutary: 'pituitary', aknown: 'a known', ankown: 'a known',
+    anknown: 'a known', aknow: 'a known', urteric: 'ureteric', protensious: 'proteinaceous', protenious: 'proteinaceous', bronchectasis: 'bronchiectasis',
+    urters: 'ureters', strainding: 'stranding', ceacum: 'cecum', demylination: 'demyelination', nasopharyngeral: 'nasopharyngeal', panceatitis: 'pancreatitis',
+    hydrouter: 'hydroureter', hydrourte: 'hydroureter', evel: 'level', headach: 'headache', archanoid: 'arachnoid', opacift: 'opacity', tarlove: 'Tarlov',
+    transtion: 'transition', inflammed: 'inflamed', modertae: 'moderate', communited: 'comminuted', osteophytesc: 'osteophytes', involvment: 'involvement',
+    involment: 'involvement', osteophy: 'osteophyte', otomasoditis: 'otomastoiditis', peumoperitonium: 'pneumoperitoneum', condolidation: 'consolidation',
+    hypointenset: 'hypointense T', hyperintenset: 'hyperintense T', calcifed: 'calcified', brainexam: 'brain exam', areated: 'aerated', vailable: 'available',
+    availabl: 'available', oophrectomy: 'oophorectomy', assesed: 'assessed', mipd: 'mild', peristent: 'persistent', jujenum: 'jejunum', pathches: 'patches',
+    chaisma: 'chiasma', adenxia: 'adnexa', adenxal: 'adnexal', femure: 'femur', calvicular: 'clavicular', gaint: 'giant', examinationmri: 'examination MRI',
+    anyrusm: 'aneurysm', follys: "Foley's", thickeness: 'thickness', cuadate: 'caudate', tendenopathy: 'tendinopathy', spondylisthesis: 'spondylolisthesis',
+    appenances: 'appearances', seosal: 'serosal', itra: 'intra', complexe: 'complex', nflammatory: 'inflammatory', pylonephritis: 'pyelonephritis',
+    smmoth: 'smooth', flexture: 'flexure', physisan: 'physician', nervet: 'nerve', tnoted: 'noted', cerbellum: 'cerebellum', overlpaing: 'overlapping',
+    hieght: 'height', colonoscop: 'colonoscopy', masees: 'masses', cbut: 'but', dygenesis: 'dysgenesis', sinuse: 'sinuses', dedema: 'edema', lobec: 'lobe',
+    showin: 'showing', aalso: 'also', largec: 'large', facese: 'faeces', impagment: 'impingement', conditionin: 'conditioning', distribance: 'disturbance',
+    hystrectomy: 'hysterectomy', flextion: 'flexion', humeus: 'humerus', ovarain: 'ovarian', ovaria: 'ovarian', qexamination: 'examination', disf: 'disc',
+    dscending: 'descending', migrane: 'migraine', previos: 'previous', sugget: 'suggest', chnages: 'changes', hydroceplaus: 'hydrocephalus',
+    operatived: 'operative', urtheral: 'urethral', trapezus: 'trapezius', uncinet: 'uncinate', elumbosacral: 'lumbosacral', ndplate: 'endplate',
+    frcatures: 'fractures', fractute: 'fracture', smallosteophytes: 'small osteophytes', descrese: 'decrease', fibrular: 'fibular', appendicolth: 'appendicolith',
+    urerte: 'ureter', narrowingat: 'narrowing at', liverlobe: 'liver lobe', enometrium: 'endometrium', cystfibroadenoma: 'cyst fibroadenoma',
+    showingcircumferential: 'showing circumferential', clrave: 'cleavage', odotoid: 'odontoid', eith: 'with', insed: 'inside', tharlt: 'that',
+    centa: 'centri', abd: 'and', plicas: 'plicae', apperance: 'appearance',
+    lossing: 'losing', ostyoltic: 'osteolytic', granluation: 'granulation', hydrattid: 'hydatid', changeneed: 'change need', leftc: 'left', golttic: 'glottic',
+    alse: 'also', viterous: 'vitreous', appeats: 'appears', vessles: 'vessels', pleuraleffusion: 'pleural effusion', myloma: 'myeloma', findal: 'fundal',
+    spermitic: 'spermatic', liquifed: 'liquefied', sidded: 'sided', effct: 'effect', supcapsular: 'subcapsular', thickenin: 'thickening',
+    meduloblastoma: 'medulloblastoma', acalculus: 'acalculous', endometiuma: 'endometrioma', sequestrared: 'sequestrated', soulder: 'shoulder',
+    hydrorter: 'hydroureter', minimall: 'minimal', measrment: 'measurement', hematona: 'hematoma', subseosal: 'subserosal', hiulm: 'hilum',
+    retroperioinum: 'retroperitoneum', centrumsemiovale: 'centrum semiovale', differinattion: 'differentiation', longtindual: 'longitudinal',
+    doudenitis: 'duodenitis', semiovle: 'semiovale', cytic: 'cystic',
   };
+  // corrections that are certain enough to apply automatically when CLEANING imported reference texts
+  // (spacing/punctuation are always cleaned; ambiguous ones such as abd->and, seller->sellar in other contexts, are not here)
+  const safeCorrections = new Set(['meylogram', 'mylogram', 'hydrourter', 'hydrouter', 'hydrourte', 'ascities', 'ascitis', 'apperances', 'apperance', 'appenances',
+    'soild', 'ligment', 'ligments', 'mylitis', 'nodulaity', 'burcitis', 'apperas', 'appeas', 'circumferntial', 'circumferntail', 'trumatic', 'truma', 'doudenum',
+    'susspious', 'adenxial', 'adenxal', 'adenxia', 'pitutary', 'urteric', 'urters', 'protensious', 'protenious', 'bronchectasis', 'atlectatic', 'conture',
+    'strainding', 'ceacum', 'desnity', 'enhacment', 'enhancment', 'demylination', 'plateua', 'nasopharyngeral', 'panceatitis', 'headach', 'archanoid', 'transtion',
+    'inflammed', 'modertae', 'communited', 'osteophytesc', 'involvment', 'involment', 'otomasoditis', 'peumoperitonium', 'condolidation', 'calcifed', 'oophrectomy',
+    'peumnonitis', 'assesed', 'peristent', 'jujenum', 'pathches', 'chaisma', 'femure', 'calvicular', 'mylopathy', 'anyrusm', 'thickeness', 'granloma', 'granlomas',
+    'variesis', 'cuadate', 'tendenopathy', 'spondylisthesis', 'seosal', 'nflammatory', 'pylonephritis', 'smmoth', 'tnoted', 'cerbellum', 'overlpaing', 'hieght',
+    'masees', 'cbut', 'hystrectomy', 'humeus', 'ovarain', 'dscending', 'migrane', 'previos', 'sugget', 'chnages', 'hydroceplaus', 'urtheral', 'trapezus',
+    'frcatures', 'fractute', 'smallosteophytes', 'appendicolth', 'narrowingat', 'liverlobe', 'enometrium', 'showingcircumferential', 'odotoid', 'pitutary',
+    'astorocytoma', 'encephaloacia', 'signficant', 'sacn', 'thrombtic', 'urinarybladder', 'aknown', 'ankown', 'anknown', 'aknow', 'eith', 'tharlt', 'insed',
+    'evel', 'mipd', 'pylitis', 'flextion', 'distribance', 'impagment', 'thses', 'trumatic', 'susspious', 'peumnonitis', 'esionphlic',
+    'opacift', 'areated', 'vailable', 'availabl', 'gaint', 'creast', 'complexe', 'physisan', 'stong', 'nervet', 'colonoscop', 'dygenesis', 'lobec', 'showin',
+    'lossing', 'ostyoltic', 'largec', 'granluation', 'conditionin', 'operatived', 'uncinet', 'elumbosacral', 'ndplate', 'descrese', 'fibrular', 'urerte',
+    'cystfibroadenoma', 'clrave', 'hydrattid', 'changeneed', 'leftc', 'golttic', 'viterous', 'appeats', 'vessles', 'pleuraleffusion', 'myloma', 'findal',
+    'spermitic', 'liquifed', 'sidded', 'effct', 'supcapsular', 'thickenin', 'meduloblastoma', 'acalculus', 'endometiuma', 'sequestrared', 'soulder',
+    'hydrorter', 'minimall', 'measrment', 'hematona', 'subseosal', 'hiulm', 'retroperioinum', 'centrumsemiovale', 'differinattion', 'longtindual',
+    'doudenitis', 'brainexam', 'examinationmri', 'dedema', 'facese', 'disf']);
 
   // Words that frequently signal contradictions when both negated and affirmed in one report
   const findingTerms = `fracture fractures mass masses lesion lesions stone stones calculus calculi hydronephrosis hydrocephalus
@@ -164,5 +245,5 @@ window.RW_LEXICON = (function () {
     cyst cysts nodule nodules lymphadenopathy adenopathy ascites pneumothorax thrombosis edema tear osteophytes discitis
     osteomyelitis compression shift atrophy`.split(/\s+/).filter(Boolean);
 
-  return { words, corrections, findingTerms, prefixes: prefixes.split(' ') };
+  return { words, corrections, safeCorrections, findingTerms, prefixes: prefixes.split(' ') };
 })();

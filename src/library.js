@@ -31,9 +31,9 @@
   const plain = html => String(html || '').replace(/<(br|\/div|\/p|\/li|\/h\d)\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
   /** region from the title / first lines of a report (falls back to scanning the whole text) */
   function detectRegion(html) {
-    const t = plain(html); const head = t.split('\n').slice(0, 2).join(' ');
-    for (const [k, , re] of REGIONS) if (re.test(head)) return k;
-    for (const [k, , re] of REGIONS) if (re.test(t)) return k;
+    const t = plain(html); const lines = t.split('\n').filter(l => l.trim());
+    // the title line decides first ("MRI Cervical Spine" + "CLINICAL INFORMATION: Neck pain" is spine, not neck)
+    for (const part of [lines[0] || '', lines.slice(0, 2).join(' '), t]) for (const [k, , re] of REGIONS) if (re.test(part)) return k;
     return 'other';
   }
   const titleOf = html => (plain(html).split('\n').find(l => l.trim().length > 3) || '').trim().slice(0, 90);
@@ -69,7 +69,7 @@
     return entries.filter(e => (!modality || e.Modality === modality) && (!region || e.Region === region) && (!contrast || !e.Contrast || e.Contrast === contrast)
       && (!source || e.Source === source) && (!favorites || e.Favorite)
       && terms.every(t => `${e.Title} ${e.Keywords} ${plain(e.Html)}`.toLowerCase().includes(t)))
-      .sort((a, b) => (b.Favorite - a.Favorite) || (b.Uses || 0) - (a.Uses || 0) || String(b.UpdatedAt || '').localeCompare(String(a.UpdatedAt || '')));
+      .sort((a, b) => (b.Favorite - a.Favorite) || (b.Uses || 0) - (a.Uses || 0) || (b.Count || 1) - (a.Count || 1) || String(b.UpdatedAt || '').localeCompare(String(a.UpdatedAt || '')));
   }
 
   /* ---------- built-in reference reports ---------- */
@@ -184,6 +184,124 @@
     B('xr-pelvis-normal', 'X-RAY', 'msk', 'PELVIS / HIPS X-RAY — normal', 'Native', [[F, ['Normal bony pelvis. Both hip joints show preserved joint spaces.', 'Normal femoral heads and necks. No fracture.', 'The sacroiliac joints and pubic symphysis are normal.']],
       [I, ['Normal pelvic radiograph.']]], 'hip pelvis'),
   ];
+  /* ---------- cleaning & importing large report collections ---------- */
+  const escH = v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const keepCase = (orig, rep) => (orig === orig.toUpperCase() && /[A-Z]/.test(orig) ? rep.toUpperCase() : /^[A-Z]/.test(orig) ? rep[0].toUpperCase() + rep.slice(1) : rep);
+  /** clean one report: spacing / punctuation always; spelling only with corrections listed as certain. Returns plain text + list of changes. */
+  function cleanText(input, { corrections = {}, safe = new Set() } = {}) {
+    const changes = new Map(); const note = (k, n = 1) => changes.set(k, (changes.get(k) || 0) + n);
+    let t = /<\w+[^>]*>/.test(input) ? plain(input) : String(input || '').replace(/&nbsp;/g, ' ');
+    const rx = (re, rep, label) => { t = t.replace(re, (...m) => { note(label); return typeof rep === 'function' ? rep(...m) : rep.replace(/\$(\d)/g, (_, d) => (m[+d] == null ? '' : m[+d])); }); };
+    t = t.replace(/\r\n?/g, '\n').replace(/ /g, ' ');
+    rx(/[ \t]+([.,;:!?])/g, '$1', 'space before punctuation');
+    rx(/([,;:])\1+/g, '$1', 'repeated comma/semicolon');
+    rx(/(?<!\.)\.\.(?!\.)/g, '.', 'double period');
+    rx(/([A-Za-z\)]{2,})([.,;:])([A-Za-z]{2,})/g, (m, a, p, b) => `${a}${p} ${b}`, 'missing space after punctuation');
+    rx(/(\S)&(?=\S)|(\S)&(?=\s)|(\s)&(?=\S)/g, (m, a, b2, c) => (a ? `${a} & ` : b2 ? `${b2} &` : `${c}& `), 'spacing around &');
+    rx(/[ \t]{2,}/g, ' ', 'extra spaces');
+    // intentional pairs are kept: "fluid-fluid level", "that that", "had had"
+    t = t.replace(/\bfluid\s+fluid\b/gi, m => m.replace(/\s+/, '-'));
+    rx(/\b([A-Za-z]{2,})\s+\1\b/gi, (m, a) => (/^(that|had|fluid)$/i.test(a) ? m : a), 'repeated word');
+    // spelling: only certain corrections
+    t = t.replace(/[A-Za-z]+/g, w => {
+      const lw = w.toLowerCase();
+      if (safe.has(lw) && corrections[lw]) { note(`${lw} → ${corrections[lw]}`); return keepCase(w, corrections[lw]); }
+      return w;
+    });
+    rx(/\b(supra|para)\s*seller\b/gi, (m, a) => `${a} sellar`, 'seller → sellar');
+    rx(/\bseller(\s*(&|and)\s*supra)/gi, 'sellar$1', 'seller → sellar');
+    rx(/\bseller(\s+(area|region|fossa|mass|lesion))/gi, 'sellar$1', 'seller → sellar');
+    t = t.split('\n').map(l => l.replace(/\s+$/, '')).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    return { text: t, changes };
+  }
+  /** plain text -> HTML in the department's style (blue bold title line, one div per line) */
+  function textToHtml(t) {
+    const lines = String(t || '').split('\n');
+    let first = true;
+    return lines.map(l => {
+      if (!l.trim()) return '<div><br></div>';
+      if (first) { first = false; return `<div dir="auto"><font color="#0072BC"><b>${escH(l.trim())}</b></font></div>`; }
+      return `<div dir="auto">${escH(l)}</div>`;
+    }).join('');
+  }
+  const modalityFromText = (type, text) => {
+    const t = String(type || '').toLowerCase();
+    if (t.startsWith('mr')) return 'MRI'; if (t === 'ct') return 'CT'; if (t === 'us' || t.startsWith('ultra')) return 'US'; if (/^x|^xr/.test(t)) return 'X-RAY';
+    const head = String(text || '').split('\n').slice(0, 2).join(' ').toLowerCase();
+    if (/\bmri\b|\bmr[acv]\b|mrcp/.test(head)) return 'MRI'; if (/\bct\b|hrct/.test(head)) return 'CT';
+    if (/ultrasound|\bus\b|sonar|doppler/.test(head)) return 'US'; if (/x-?ray|radiograph|\bxr\b/.test(head)) return 'X-RAY';
+    const all = String(text || '').toLowerCase();   // unknown label: look at the whole text, default MRI
+    if (/\bhu\b|hypodense|hyperdense|attenuation|\bct\b/.test(all)) return 'CT';
+    if (/echogenic|anechoic|hypoechoic|sonographic/.test(all)) return 'US';
+    return 'MRI';
+  };
+  /* near-duplicate clustering (MinHash on word 3-grams, verified Jaccard >= threshold) */
+  function nearClusters(texts, threshold = 0.9) {
+    const norm = s => s.toLowerCase().replace(/[^a-z0-9ء-ي]+/g, ' ').trim();
+    const sh = texts.map(t => { const w = norm(t).split(' ').filter(Boolean); const s = new Set(); for (let i = 0; i + 2 < w.length; i++) s.add(w[i] + ' ' + w[i + 1] + ' ' + w[i + 2]); return s; });
+    const hs = (s, seed) => { let h = 2166136261 ^ seed; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; };
+    const K = 48, R = 4;
+    const sig = sh.map(s => { const m = new Array(K).fill(4294967295); for (const x of s) for (let k = 0; k < K; k++) { const h = hs(x, k * 2654435761); if (h < m[k]) m[k] = h; } return m; });
+    const par = texts.map((_, i) => i); const find = x => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+    const jac = (a, b) => { let n = 0; for (const x of a) if (b.has(x)) n++; return n / (a.size + b.size - n || 1); };
+    for (let b = 0; b < K / R; b++) {
+      const buckets = new Map();
+      sig.forEach((m, i) => { if (sh[i].size < 5) return; const key = m.slice(b * R, b * R + R).join(','); if (!buckets.has(key)) buckets.set(key, []); buckets.get(key).push(i); });
+      for (const l of buckets.values()) if (l.length > 1 && l.length < 400) for (let x = 0; x < l.length; x++) for (let y = x + 1; y < l.length; y++) {
+        const a = find(l[x]), c = find(l[y]); if (a !== c && jac(sh[l[x]], sh[l[y]]) >= threshold) par[c] = a;
+      }
+    }
+    return texts.map((_, i) => find(i));
+  }
+  /**
+   * Import a collection of raw reports [{PID, date, TestType, RTXT}] into anonymous library entries:
+   * clean -> drop empty -> exact de-duplication -> near de-duplication -> entries.
+   * existingHashes: Set of Hash values already in the library (never duplicated again).
+   */
+  function importRaw(rows, { corrections = {}, safe = new Set(), existingHashes = new Set(), near = true, user = '' } = {}) {
+    const stats = { total: rows.length, empty: 0, exactDup: 0, nearDup: 0, alreadyInLibrary: 0, added: 0, changes: new Map(), byModality: {} };
+    const groups = new Map();
+    for (const r of rows) {
+      const raw = r.RTXT || r.Html || r.text || '';
+      const { text, changes } = cleanText(raw, { corrections, safe });
+      if (!text || text.replace(/[^A-Za-zء-ي]/g, '').length < 15) { stats.empty++; continue; }
+      for (const [k, n] of changes) stats.changes.set(k, (stats.changes.get(k) || 0) + n);
+      const key = text.toLowerCase().replace(/[^a-z0-9ء-ي]+/g, ' ').trim();
+      const g = groups.get(key);
+      if (g) { g.count++; g.pids.push(r.PID); g.dates.push(r.date); stats.exactDup++; continue; }
+      groups.set(key, { text, count: 1, pids: [r.PID], dates: [r.date], type: r.TestType });
+    }
+    let reps = [...groups.values()];
+    if (near && reps.length > 1) {
+      const root = nearClusters(reps.map(g => g.text));
+      const merged = new Map();
+      reps.forEach((g, i) => {
+        const k = root[i]; const m = merged.get(k);
+        if (!m) { merged.set(k, { ...g, variants: 1 }); return; }
+        stats.nearDup += g.count;
+        const best = g.count > m.count || (g.count === m.count && g.text.length > m.text.length) ? g : m;
+        merged.set(k, { ...best, count: m.count + g.count, pids: m.pids.concat(g.pids), dates: m.dates.concat(g.dates), variants: m.variants + 1 });
+      });
+      reps = [...merged.values()];
+    }
+    const now = new Date().toISOString();
+    const entries = [];
+    for (const g of reps) {
+      const html = textToHtml(g.text);
+      const hash = textHash(html);
+      if (existingHashes.has(hash)) { stats.alreadyInLibrary++; continue; }
+      const mod = modalityFromText(g.type, g.text);
+      stats.byModality[mod] = (stats.byModality[mod] || 0) + 1;
+      const dates = g.dates.filter(Boolean).sort();
+      entries.push({ id: 'imp-' + hash, Source: 'import', Modality: mod, Contrast: /post\s*(iv\s*)?contrast|with\s+contrast|gadolinium|enhanc/i.test(g.text.split('\n')[0]) ? 'Contrast' : '',
+        Region: detectRegion(html), Title: titleOf(html), Html: html, Hash: hash, Keywords: '', Count: g.count, Variants: g.variants || 1,
+        PIDs: g.pids.slice(0, 30), FirstDate: dates[0] || '', LastDate: dates[dates.length - 1] || '', Favorite: false, Uses: 0, CreatedBy: user, CreatedAt: now, UpdatedAt: now });
+    }
+    stats.added = entries.length;
+    return { entries, stats };
+  }
+
   // the reports are in English: the "IMPRESSION/FINDINGS" style matches the existing reports of the department
-  window.RW_Library = { MODALITIES, REGIONS, regionName, normalizeModality, detectRegion, titleOf, textHash, entryFromReport, topSentences, search, plain, BUILTIN };
+  window.RW_Library = { MODALITIES, REGIONS, regionName, normalizeModality, detectRegion, titleOf, textHash, entryFromReport, topSentences, search, plain, BUILTIN,
+    cleanText, textToHtml, importRaw, nearClusters, modalityFromText };
 })();

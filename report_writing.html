@@ -1488,6 +1488,7 @@ body.writing-focus .ws3 .editor { min-height: calc(100vh - 190px); }
   .ws3[data-mpanel="lib"] #side-assist, .ws3[data-mpanel="lib"] #side-preview { display: none !important; }
   .ws3[data-mpanel="assist"] #side-lib, .ws3[data-mpanel="preview"] #side-lib { display: none !important; }
 }
+.modal-box p { white-space: pre-line; }
   </style>
 </head>
 <body>
@@ -2208,6 +2209,38 @@ window.RW_LEXICON = (function () {
       ostiomeatal patellofemoral pelviureteric periappendiceal pericholecystic perinephric phasic pneumatized radicles radicular
       subchorionic sulci tibiofemoral transabdominal transvaginal vacuo valsalva vascularity retroverted hilum hila crl tirads
       echogenic echogenicity fibroadenomas follicles hepatomegaly hydroureteronephrosis kub retroperitoneum sonographic`,
+    // valid terms used in the department's own reports (checked by hand against the 3,928-report corpus)
+    corpus: `
+      abdominis acromio adenomyotic amylase anteriorly antral aplasia areolar articularis ataxia bibasal bicipital biloma blount bosniak
+      branchial bronchiectatic bronchiolitic bronchogram bronchoscopy bronchovascular budd calcific calculous calvarial capitulum capsulated
+      cardiomediastinal cauda cava cavitary centrum cerebritis chiari chiasma chondral chondroid coeliac codominant compressive conal
+      conjunctival consolidative cortically coxa craniofacial cystectomy diverticular dorsum drainable dysphagia emboli encasement
+      encephalomalacic endometriomas endometritis enteric equina extracapsular extracranial extradural extrahepatic extraocular extraosseous
+      extrauterine fasciitis ficat fistulous flavum flexion flexure gleno goitrous granulosa gynecologic haemorrhagic hernial hiatal hindfoot
+      hypochondrial hypoenhancing hypotension hypoxic idiopathic ileus incisional incus infarcted infective infraumbilical infrarenal
+      insertional instillation internus intestinalis intradural intraductal intraligamentous intrameniscal intraocular intraosseous
+      intrasubstance intraspinal intravesical inversus isoattenuating leftward levator ligation lingular lipase liquefactive lobular
+      loculation luminal luteum lytic magna mal masticator maximus medius modic morphologically mucinous mucoid multilocular multiphasic
+      myelination myelographic myelomalacic myelopathic myxoid neoplasia nidus nonspecific oophorectomy opacified opacifies osteoarthritic
+      osteoid osteolytic osteopenic ovale overdistended paramedian paraovarian parapharyngeal parasellar paraseptal paratracheal
+      paraumbilical parauterine parieto patency pellucidum pelvi perigastric perinatal periorbital perirectal perisylvian periarticular
+      pericyst physiologic plantaris pneumonic polypoidal porta postmenopausal preperitoneal proptosis pulsion pyelitis radialis
+      radiocarpal radiological radiosurgery rami ramus rathke recti rectus reparative restaging retractile retrocecal retropulsed
+      sacralization salpingo schmorl schmorls septate sequelae situs sinogram spasticity sphincteric spiculated spondylitic spondylotic
+      sternomastoid stromal subarticular subcortical subendometrial subglottic subhepatic submental submucosal subpleural subsegmental
+      subserosal sulcal supraorbital suprapubic tarsi tegmen temporo tendinopathic tendinous tentorial tracheostomy transection tubo
+      tympani ulcerative urinoma valvular vasculitic vergae visualised characterised workup oedema plicae mullerian hydroureters
+      callosum hypertensive staghorn ostiomeatal osteomeatal
+      semiovale intracavitary gliotic pelvicalyceal supralevator temporoparietal intersphincteric extrasphincteric transsphincteric
+      suprasphincteric cannulation seromas pansinusitis interlobular pilar malunion malrotated angiomas partum spondylodiscitis duodenitis
+      leptomeningeal proteinaceous hysterosalpingography femorotibial sequestrated cutaneous endoscopy achalasia polycystic prolactin
+      hemoperitoneal hemoperitoneum pneumobilia vesicoureteric arthroscopic pedunculated nephrogram histopathological rectosigmoid
+      abdominopelvic colostomy frontoparietal parametrial centrilobular hysteroscopy cavum ischioanal aortopulmonary cerebrovascular
+      follicular amenorrhea mesorectal urogram bronchogenic extravasation juxtacortical anastomosis convexities fibromuscular lumpectomy
+      endocervical carpometacarpal aortomesenteric pneumomediastinum tracheobronchial anterolateral capsuloligamentous posteromedial
+      hematuria pyosalpinx ulnocarpal oculomotor squamous endoscopic trabeculation pachymeningeal mellitus laparoscopic fasciopathy
+      hematosalpinx tibiotalar cystadenofibroma appendicular osteoblastoma ipsilateral fibrocartilage neurogenic pneumocephalus nabothian
+      dysraphism diverticulation spondylodegenerative`,
     terms: `
       ampullary anticoagulation apposition biopsy calcaneofibular cholecystectomy craniotomy decompression differential discectomy
       encephalomalacia endplate endplates excision fna fixation follow fusion hysterectomy intramuscular laminectomy mastectomy
@@ -2238,9 +2271,58 @@ window.RW_LEXICON = (function () {
     sacn: 'scan', peumnonitis: 'pneumonitis', atlectatic: 'atelectatic', astorocytoma: 'astrocytoma', thrombtic: 'thrombotic',
     desnity: 'density', hypodens: 'hypodense', thses: 'these', wavey: 'wavy', stong: 'strong', homogenus: 'homogeneous',
     heterogenus: 'heterogeneous', hemorrage: 'hemorrhage', haemorrage: 'haemorrhage', seller: 'sellar', menisus: 'meniscus',
-    effussion: 'effusion', efusion: 'effusion', oedema: 'edema', hydronephrosos: 'hydronephrosis', parenchma: 'parenchyma',
-    esionphlic: 'eosinophilic', spinatous: 'supraspinatus', sphentric: 'sphincteric',
+    effussion: 'effusion', efusion: 'effusion', hydronephrosos: 'hydronephrosis', parenchma: 'parenchyma',
+    esionphlic: 'eosinophilic', spinatous: 'spinatus', sphentric: 'sphincteric',
+    // verified misspellings from the department's 3,928 reports (always suggestions; never applied automatically)
+    ascitis: 'ascites', circumferntial: 'circumferential', circumferntail: 'circumferential', urinarybladder: 'urinary bladder', nodulaity: 'nodularity',
+    apperas: 'appears', appeas: 'appears', pylitis: 'pyelitis', truma: 'trauma', doudenum: 'duodenum', pitutary: 'pituitary', aknown: 'a known', ankown: 'a known',
+    anknown: 'a known', aknow: 'a known', urteric: 'ureteric', protensious: 'proteinaceous', protenious: 'proteinaceous', bronchectasis: 'bronchiectasis',
+    urters: 'ureters', strainding: 'stranding', ceacum: 'cecum', demylination: 'demyelination', nasopharyngeral: 'nasopharyngeal', panceatitis: 'pancreatitis',
+    hydrouter: 'hydroureter', hydrourte: 'hydroureter', evel: 'level', headach: 'headache', archanoid: 'arachnoid', opacift: 'opacity', tarlove: 'Tarlov',
+    transtion: 'transition', inflammed: 'inflamed', modertae: 'moderate', communited: 'comminuted', osteophytesc: 'osteophytes', involvment: 'involvement',
+    involment: 'involvement', osteophy: 'osteophyte', otomasoditis: 'otomastoiditis', peumoperitonium: 'pneumoperitoneum', condolidation: 'consolidation',
+    hypointenset: 'hypointense T', hyperintenset: 'hyperintense T', calcifed: 'calcified', brainexam: 'brain exam', areated: 'aerated', vailable: 'available',
+    availabl: 'available', oophrectomy: 'oophorectomy', assesed: 'assessed', mipd: 'mild', peristent: 'persistent', jujenum: 'jejunum', pathches: 'patches',
+    chaisma: 'chiasma', adenxia: 'adnexa', adenxal: 'adnexal', femure: 'femur', calvicular: 'clavicular', gaint: 'giant', examinationmri: 'examination MRI',
+    anyrusm: 'aneurysm', follys: "Foley's", thickeness: 'thickness', cuadate: 'caudate', tendenopathy: 'tendinopathy', spondylisthesis: 'spondylolisthesis',
+    appenances: 'appearances', seosal: 'serosal', itra: 'intra', complexe: 'complex', nflammatory: 'inflammatory', pylonephritis: 'pyelonephritis',
+    smmoth: 'smooth', flexture: 'flexure', physisan: 'physician', nervet: 'nerve', tnoted: 'noted', cerbellum: 'cerebellum', overlpaing: 'overlapping',
+    hieght: 'height', colonoscop: 'colonoscopy', masees: 'masses', cbut: 'but', dygenesis: 'dysgenesis', sinuse: 'sinuses', dedema: 'edema', lobec: 'lobe',
+    showin: 'showing', aalso: 'also', largec: 'large', facese: 'faeces', impagment: 'impingement', conditionin: 'conditioning', distribance: 'disturbance',
+    hystrectomy: 'hysterectomy', flextion: 'flexion', humeus: 'humerus', ovarain: 'ovarian', ovaria: 'ovarian', qexamination: 'examination', disf: 'disc',
+    dscending: 'descending', migrane: 'migraine', previos: 'previous', sugget: 'suggest', chnages: 'changes', hydroceplaus: 'hydrocephalus',
+    operatived: 'operative', urtheral: 'urethral', trapezus: 'trapezius', uncinet: 'uncinate', elumbosacral: 'lumbosacral', ndplate: 'endplate',
+    frcatures: 'fractures', fractute: 'fracture', smallosteophytes: 'small osteophytes', descrese: 'decrease', fibrular: 'fibular', appendicolth: 'appendicolith',
+    urerte: 'ureter', narrowingat: 'narrowing at', liverlobe: 'liver lobe', enometrium: 'endometrium', cystfibroadenoma: 'cyst fibroadenoma',
+    showingcircumferential: 'showing circumferential', clrave: 'cleavage', odotoid: 'odontoid', eith: 'with', insed: 'inside', tharlt: 'that',
+    centa: 'centri', abd: 'and', plicas: 'plicae', apperance: 'appearance',
+    lossing: 'losing', ostyoltic: 'osteolytic', granluation: 'granulation', hydrattid: 'hydatid', changeneed: 'change need', leftc: 'left', golttic: 'glottic',
+    alse: 'also', viterous: 'vitreous', appeats: 'appears', vessles: 'vessels', pleuraleffusion: 'pleural effusion', myloma: 'myeloma', findal: 'fundal',
+    spermitic: 'spermatic', liquifed: 'liquefied', sidded: 'sided', effct: 'effect', supcapsular: 'subcapsular', thickenin: 'thickening',
+    meduloblastoma: 'medulloblastoma', acalculus: 'acalculous', endometiuma: 'endometrioma', sequestrared: 'sequestrated', soulder: 'shoulder',
+    hydrorter: 'hydroureter', minimall: 'minimal', measrment: 'measurement', hematona: 'hematoma', subseosal: 'subserosal', hiulm: 'hilum',
+    retroperioinum: 'retroperitoneum', centrumsemiovale: 'centrum semiovale', differinattion: 'differentiation', longtindual: 'longitudinal',
+    doudenitis: 'duodenitis', semiovle: 'semiovale', cytic: 'cystic',
   };
+  // corrections that are certain enough to apply automatically when CLEANING imported reference texts
+  // (spacing/punctuation are always cleaned; ambiguous ones such as abd->and, seller->sellar in other contexts, are not here)
+  const safeCorrections = new Set(['meylogram', 'mylogram', 'hydrourter', 'hydrouter', 'hydrourte', 'ascities', 'ascitis', 'apperances', 'apperance', 'appenances',
+    'soild', 'ligment', 'ligments', 'mylitis', 'nodulaity', 'burcitis', 'apperas', 'appeas', 'circumferntial', 'circumferntail', 'trumatic', 'truma', 'doudenum',
+    'susspious', 'adenxial', 'adenxal', 'adenxia', 'pitutary', 'urteric', 'urters', 'protensious', 'protenious', 'bronchectasis', 'atlectatic', 'conture',
+    'strainding', 'ceacum', 'desnity', 'enhacment', 'enhancment', 'demylination', 'plateua', 'nasopharyngeral', 'panceatitis', 'headach', 'archanoid', 'transtion',
+    'inflammed', 'modertae', 'communited', 'osteophytesc', 'involvment', 'involment', 'otomasoditis', 'peumoperitonium', 'condolidation', 'calcifed', 'oophrectomy',
+    'peumnonitis', 'assesed', 'peristent', 'jujenum', 'pathches', 'chaisma', 'femure', 'calvicular', 'mylopathy', 'anyrusm', 'thickeness', 'granloma', 'granlomas',
+    'variesis', 'cuadate', 'tendenopathy', 'spondylisthesis', 'seosal', 'nflammatory', 'pylonephritis', 'smmoth', 'tnoted', 'cerbellum', 'overlpaing', 'hieght',
+    'masees', 'cbut', 'hystrectomy', 'humeus', 'ovarain', 'dscending', 'migrane', 'previos', 'sugget', 'chnages', 'hydroceplaus', 'urtheral', 'trapezus',
+    'frcatures', 'fractute', 'smallosteophytes', 'appendicolth', 'narrowingat', 'liverlobe', 'enometrium', 'showingcircumferential', 'odotoid', 'pitutary',
+    'astorocytoma', 'encephaloacia', 'signficant', 'sacn', 'thrombtic', 'urinarybladder', 'aknown', 'ankown', 'anknown', 'aknow', 'eith', 'tharlt', 'insed',
+    'evel', 'mipd', 'pylitis', 'flextion', 'distribance', 'impagment', 'thses', 'trumatic', 'susspious', 'peumnonitis', 'esionphlic',
+    'opacift', 'areated', 'vailable', 'availabl', 'gaint', 'creast', 'complexe', 'physisan', 'stong', 'nervet', 'colonoscop', 'dygenesis', 'lobec', 'showin',
+    'lossing', 'ostyoltic', 'largec', 'granluation', 'conditionin', 'operatived', 'uncinet', 'elumbosacral', 'ndplate', 'descrese', 'fibrular', 'urerte',
+    'cystfibroadenoma', 'clrave', 'hydrattid', 'changeneed', 'leftc', 'golttic', 'viterous', 'appeats', 'vessles', 'pleuraleffusion', 'myloma', 'findal',
+    'spermitic', 'liquifed', 'sidded', 'effct', 'supcapsular', 'thickenin', 'meduloblastoma', 'acalculus', 'endometiuma', 'sequestrared', 'soulder',
+    'hydrorter', 'minimall', 'measrment', 'hematona', 'subseosal', 'hiulm', 'retroperioinum', 'centrumsemiovale', 'differinattion', 'longtindual',
+    'doudenitis', 'brainexam', 'examinationmri', 'dedema', 'facese', 'disf']);
 
   // Words that frequently signal contradictions when both negated and affirmed in one report
   const findingTerms = `fracture fractures mass masses lesion lesions stone stones calculus calculi hydronephrosis hydrocephalus
@@ -2248,7 +2330,7 @@ window.RW_LEXICON = (function () {
     cyst cysts nodule nodules lymphadenopathy adenopathy ascites pneumothorax thrombosis edema tear osteophytes discitis
     osteomyelitis compression shift atrophy`.split(/\s+/).filter(Boolean);
 
-  return { words, corrections, findingTerms, prefixes: prefixes.split(' ') };
+  return { words, corrections, safeCorrections, findingTerms, prefixes: prefixes.split(' ') };
 })();
 
 /* ==================== Smart Medical Writing Engine (offline) ====================
@@ -2548,26 +2630,55 @@ window.RW_LEXICON = (function () {
     };
 
     const NEG = /\b(no|not|without|absent|absence of|negative for|free of|nor|rule out|r\/o)\b/i;
-    const LATERAL = /\b(left|right|rt|lt|bilateral|both|upper|lower|medial|lateral)\b/i;
+    // lines that describe the request / history / differential, not findings
+    const CONTEXT = /^\s*(clinical|history|indication|known|a known|case of|evaluation|follow[- ]?up|ddx|differential|r\/o|to exclude|referr|compar)/i;
+    const singular = (t, all) => (/(is|us)$/.test(t) ? t : /(ss|sh|ch|x)es$/.test(t) ? t.slice(0, -2) : /i$/.test(t) && all.includes(t.slice(0, -1) + 'us') ? t.slice(0, -1) + 'us' : /[^s]s$/.test(t) ? t.slice(0, -1) : t);
+    const LEVELS = s => new Set((s.toUpperCase().match(/\b[CTLDS]\d{1,2}(\s*[-/]\s*[CTLDS]?\d{1,2})?\b/g) || []).map(x => x.replace(/\s/g, '')));
+    let ANAT = null;
+    const anatomyOf = s => {
+      if (!ANAT) { const w = (window.RW_LEXICON && window.RW_LEXICON.words) || {}; ANAT = new Set(Object.keys(w).filter(k => w[k] === 'anatomy')); ['gb', 'ub', 'cbd', 'chd', 'bony', 'bone', 'bones', 'osseous', 'skeletal'].forEach(x => ANAT.add(x)); }
+      return new Set((s.toLowerCase().match(/[a-z]+/g) || []).filter(x => ANAT.has(x)));
+    };
+    /* "no X" and an affirmative "X" in the same report, about the SAME organ (or both without one).
+       Always only information: it is a prompt to re-read, never a diagnosis. */
     function contradictions(text) {
       const out = [];
       const terms = (window.RW_LEXICON && window.RW_LEXICON.findingTerms) || [];
       const sentences = []; const re = /[^.!?\n]+/g; let m;
-      while ((m = re.exec(text))) sentences.push({ s: m[0], start: m.index });
-      const bases = [...new Set(terms.map(t => t.replace(/(es|s)$/, '').replace(/i$/, 'u')))]; // fractures->fracture, calculi->calculu(s)
-      for (const term of bases) {
-        const tRe = new RegExp(`\\b${term}(s|es|i)?\\b`, 'i');
+      let lastLevels = new Set();   // a level heading ("L4-L5:") applies to the following sentences
+      while ((m = re.exec(text))) {
+        const lv = LEVELS(m[0]); if (lv.size) lastLevels = lv;
+        if (!CONTEXT.test(m[0])) sentences.push({ s: m[0], start: m.index, anat: null, levels: lv.size ? lv : lastLevels });
+      }
+      const bases = [...new Set(terms.map(t => singular(t, terms)))];
+      for (const base of bases) {
+        const forms = [base, base + 's', base + 'es']; if (base.endsWith('us')) forms.push(base.slice(0, -2) + 'i');
+        const tRe = new RegExp(`\\b(${forms.join('|')})\\b(?!\\s+effect)`, 'i');
         const neg = [], pos = [];
         for (const x of sentences) {
-          if (!tRe.test(x.s)) continue;
-          const before = x.s.slice(0, x.s.search(tRe));
-          (NEG.test(before) ? neg : pos).push(x);
+          const at = x.s.search(tRe); if (at < 0) continue;
+          (NEG.test(x.s.slice(0, at)) ? neg : pos).push(x);
         }
-        if (neg.length && pos.length) {
-          const lat = LATERAL.test(neg[0].s) || LATERAL.test(pos[0].s);
-          out.push({ level: lat ? 'info' : 'warning', code: 'contradiction', start: pos[0].start, end: pos[0].start + pos[0].s.length,
-            text: term, message: `عبارات قد تكون متناقضة حول "${term}": «${neg[0].s.trim().slice(0, 60)}» و «${pos[0].s.trim().slice(0, 60)}» — يرجى المراجعة` });
-        }
+        if (!neg.length || !pos.length) continue;
+        let pair = null;
+        for (const a of neg) { a.anat = a.anat || anatomyOf(a.s);
+          for (const b of pos) { b.anat = b.anat || anatomyOf(b.s);
+            // a statement without an organ ("No fractures") covers the whole study; otherwise the organ must match
+            const la = a.levels, lb = b.levels;
+            const otherLevel = la.size && lb.size && ![...la].some(x => lb.has(x));
+            const side = x => (/\b(bilateral|both)\b/i.test(x) ? 'both' : /\b(left|lt)\b/i.test(x) ? (/\b(right|rt)\b/i.test(x) ? 'both' : 'L') : /\b(right|rt)\b/i.test(x) ? 'R' : '');
+            const sa = side(a.s), sb = side(b.s);
+            const otherSide = sa && sb && sa !== 'both' && sb !== 'both' && sa !== sb;
+            // "no significant X" + "minimal X" agree with each other
+            const graded = (/\bno\s+(significant|gross|definite|major|obvious|large|appreciable|marked)\b/i.test(a.s) && /\b(minimal|mild|small|tiny|subtle|trace|slight)\b/i.test(b.s))
+              || /\bno\s+(additional|other|further|new|second|more)\b/i.test(a.s);   // "no other lesion" implies one exists
+            const same = !otherLevel && !otherSide && !graded && (!a.anat.size || [...a.anat].some(x => b.anat.has(x)));
+            if (same) { pair = [a, b]; break; } }
+          if (pair) break; }
+        if (!pair) continue;
+        const [a, b] = pair;
+        out.push({ level: 'info', code: 'contradiction', start: b.start, end: b.start + b.s.length,
+          text: base, message: `عبارات قد تكون متناقضة حول "${base}": «${a.s.trim().slice(0, 60)}» و «${b.s.trim().slice(0, 60)}» — يرجى المراجعة` });
       }
       return out;
     }
@@ -3542,9 +3653,9 @@ window.RW_LEXICON = (function () {
   const plain = html => String(html || '').replace(/<(br|\/div|\/p|\/li|\/h\d)\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
   /** region from the title / first lines of a report (falls back to scanning the whole text) */
   function detectRegion(html) {
-    const t = plain(html); const head = t.split('\n').slice(0, 2).join(' ');
-    for (const [k, , re] of REGIONS) if (re.test(head)) return k;
-    for (const [k, , re] of REGIONS) if (re.test(t)) return k;
+    const t = plain(html); const lines = t.split('\n').filter(l => l.trim());
+    // the title line decides first ("MRI Cervical Spine" + "CLINICAL INFORMATION: Neck pain" is spine, not neck)
+    for (const part of [lines[0] || '', lines.slice(0, 2).join(' '), t]) for (const [k, , re] of REGIONS) if (re.test(part)) return k;
     return 'other';
   }
   const titleOf = html => (plain(html).split('\n').find(l => l.trim().length > 3) || '').trim().slice(0, 90);
@@ -3580,7 +3691,7 @@ window.RW_LEXICON = (function () {
     return entries.filter(e => (!modality || e.Modality === modality) && (!region || e.Region === region) && (!contrast || !e.Contrast || e.Contrast === contrast)
       && (!source || e.Source === source) && (!favorites || e.Favorite)
       && terms.every(t => `${e.Title} ${e.Keywords} ${plain(e.Html)}`.toLowerCase().includes(t)))
-      .sort((a, b) => (b.Favorite - a.Favorite) || (b.Uses || 0) - (a.Uses || 0) || String(b.UpdatedAt || '').localeCompare(String(a.UpdatedAt || '')));
+      .sort((a, b) => (b.Favorite - a.Favorite) || (b.Uses || 0) - (a.Uses || 0) || (b.Count || 1) - (a.Count || 1) || String(b.UpdatedAt || '').localeCompare(String(a.UpdatedAt || '')));
   }
 
   /* ---------- built-in reference reports ---------- */
@@ -3695,8 +3806,126 @@ window.RW_LEXICON = (function () {
     B('xr-pelvis-normal', 'X-RAY', 'msk', 'PELVIS / HIPS X-RAY — normal', 'Native', [[F, ['Normal bony pelvis. Both hip joints show preserved joint spaces.', 'Normal femoral heads and necks. No fracture.', 'The sacroiliac joints and pubic symphysis are normal.']],
       [I, ['Normal pelvic radiograph.']]], 'hip pelvis'),
   ];
+  /* ---------- cleaning & importing large report collections ---------- */
+  const escH = v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const keepCase = (orig, rep) => (orig === orig.toUpperCase() && /[A-Z]/.test(orig) ? rep.toUpperCase() : /^[A-Z]/.test(orig) ? rep[0].toUpperCase() + rep.slice(1) : rep);
+  /** clean one report: spacing / punctuation always; spelling only with corrections listed as certain. Returns plain text + list of changes. */
+  function cleanText(input, { corrections = {}, safe = new Set() } = {}) {
+    const changes = new Map(); const note = (k, n = 1) => changes.set(k, (changes.get(k) || 0) + n);
+    let t = /<\w+[^>]*>/.test(input) ? plain(input) : String(input || '').replace(/&nbsp;/g, ' ');
+    const rx = (re, rep, label) => { t = t.replace(re, (...m) => { note(label); return typeof rep === 'function' ? rep(...m) : rep.replace(/\$(\d)/g, (_, d) => (m[+d] == null ? '' : m[+d])); }); };
+    t = t.replace(/\r\n?/g, '\n').replace(/ /g, ' ');
+    rx(/[ \t]+([.,;:!?])/g, '$1', 'space before punctuation');
+    rx(/([,;:])\1+/g, '$1', 'repeated comma/semicolon');
+    rx(/(?<!\.)\.\.(?!\.)/g, '.', 'double period');
+    rx(/([A-Za-z\)]{2,})([.,;:])([A-Za-z]{2,})/g, (m, a, p, b) => `${a}${p} ${b}`, 'missing space after punctuation');
+    rx(/(\S)&(?=\S)|(\S)&(?=\s)|(\s)&(?=\S)/g, (m, a, b2, c) => (a ? `${a} & ` : b2 ? `${b2} &` : `${c}& `), 'spacing around &');
+    rx(/[ \t]{2,}/g, ' ', 'extra spaces');
+    // intentional pairs are kept: "fluid-fluid level", "that that", "had had"
+    t = t.replace(/\bfluid\s+fluid\b/gi, m => m.replace(/\s+/, '-'));
+    rx(/\b([A-Za-z]{2,})\s+\1\b/gi, (m, a) => (/^(that|had|fluid)$/i.test(a) ? m : a), 'repeated word');
+    // spelling: only certain corrections
+    t = t.replace(/[A-Za-z]+/g, w => {
+      const lw = w.toLowerCase();
+      if (safe.has(lw) && corrections[lw]) { note(`${lw} → ${corrections[lw]}`); return keepCase(w, corrections[lw]); }
+      return w;
+    });
+    rx(/\b(supra|para)\s*seller\b/gi, (m, a) => `${a} sellar`, 'seller → sellar');
+    rx(/\bseller(\s*(&|and)\s*supra)/gi, 'sellar$1', 'seller → sellar');
+    rx(/\bseller(\s+(area|region|fossa|mass|lesion))/gi, 'sellar$1', 'seller → sellar');
+    t = t.split('\n').map(l => l.replace(/\s+$/, '')).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    return { text: t, changes };
+  }
+  /** plain text -> HTML in the department's style (blue bold title line, one div per line) */
+  function textToHtml(t) {
+    const lines = String(t || '').split('\n');
+    let first = true;
+    return lines.map(l => {
+      if (!l.trim()) return '<div><br></div>';
+      if (first) { first = false; return `<div dir="auto"><font color="#0072BC"><b>${escH(l.trim())}</b></font></div>`; }
+      return `<div dir="auto">${escH(l)}</div>`;
+    }).join('');
+  }
+  const modalityFromText = (type, text) => {
+    const t = String(type || '').toLowerCase();
+    if (t.startsWith('mr')) return 'MRI'; if (t === 'ct') return 'CT'; if (t === 'us' || t.startsWith('ultra')) return 'US'; if (/^x|^xr/.test(t)) return 'X-RAY';
+    const head = String(text || '').split('\n').slice(0, 2).join(' ').toLowerCase();
+    if (/\bmri\b|\bmr[acv]\b|mrcp/.test(head)) return 'MRI'; if (/\bct\b|hrct/.test(head)) return 'CT';
+    if (/ultrasound|\bus\b|sonar|doppler/.test(head)) return 'US'; if (/x-?ray|radiograph|\bxr\b/.test(head)) return 'X-RAY';
+    const all = String(text || '').toLowerCase();   // unknown label: look at the whole text, default MRI
+    if (/\bhu\b|hypodense|hyperdense|attenuation|\bct\b/.test(all)) return 'CT';
+    if (/echogenic|anechoic|hypoechoic|sonographic/.test(all)) return 'US';
+    return 'MRI';
+  };
+  /* near-duplicate clustering (MinHash on word 3-grams, verified Jaccard >= threshold) */
+  function nearClusters(texts, threshold = 0.9) {
+    const norm = s => s.toLowerCase().replace(/[^a-z0-9ء-ي]+/g, ' ').trim();
+    const sh = texts.map(t => { const w = norm(t).split(' ').filter(Boolean); const s = new Set(); for (let i = 0; i + 2 < w.length; i++) s.add(w[i] + ' ' + w[i + 1] + ' ' + w[i + 2]); return s; });
+    const hs = (s, seed) => { let h = 2166136261 ^ seed; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; };
+    const K = 48, R = 4;
+    const sig = sh.map(s => { const m = new Array(K).fill(4294967295); for (const x of s) for (let k = 0; k < K; k++) { const h = hs(x, k * 2654435761); if (h < m[k]) m[k] = h; } return m; });
+    const par = texts.map((_, i) => i); const find = x => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+    const jac = (a, b) => { let n = 0; for (const x of a) if (b.has(x)) n++; return n / (a.size + b.size - n || 1); };
+    for (let b = 0; b < K / R; b++) {
+      const buckets = new Map();
+      sig.forEach((m, i) => { if (sh[i].size < 5) return; const key = m.slice(b * R, b * R + R).join(','); if (!buckets.has(key)) buckets.set(key, []); buckets.get(key).push(i); });
+      for (const l of buckets.values()) if (l.length > 1 && l.length < 400) for (let x = 0; x < l.length; x++) for (let y = x + 1; y < l.length; y++) {
+        const a = find(l[x]), c = find(l[y]); if (a !== c && jac(sh[l[x]], sh[l[y]]) >= threshold) par[c] = a;
+      }
+    }
+    return texts.map((_, i) => find(i));
+  }
+  /**
+   * Import a collection of raw reports [{PID, date, TestType, RTXT}] into anonymous library entries:
+   * clean -> drop empty -> exact de-duplication -> near de-duplication -> entries.
+   * existingHashes: Set of Hash values already in the library (never duplicated again).
+   */
+  function importRaw(rows, { corrections = {}, safe = new Set(), existingHashes = new Set(), near = true, user = '' } = {}) {
+    const stats = { total: rows.length, empty: 0, exactDup: 0, nearDup: 0, alreadyInLibrary: 0, added: 0, changes: new Map(), byModality: {} };
+    const groups = new Map();
+    for (const r of rows) {
+      const raw = r.RTXT || r.Html || r.text || '';
+      const { text, changes } = cleanText(raw, { corrections, safe });
+      if (!text || text.replace(/[^A-Za-zء-ي]/g, '').length < 15) { stats.empty++; continue; }
+      for (const [k, n] of changes) stats.changes.set(k, (stats.changes.get(k) || 0) + n);
+      const key = text.toLowerCase().replace(/[^a-z0-9ء-ي]+/g, ' ').trim();
+      const g = groups.get(key);
+      if (g) { g.count++; g.pids.push(r.PID); g.dates.push(r.date); stats.exactDup++; continue; }
+      groups.set(key, { text, count: 1, pids: [r.PID], dates: [r.date], type: r.TestType });
+    }
+    let reps = [...groups.values()];
+    if (near && reps.length > 1) {
+      const root = nearClusters(reps.map(g => g.text));
+      const merged = new Map();
+      reps.forEach((g, i) => {
+        const k = root[i]; const m = merged.get(k);
+        if (!m) { merged.set(k, { ...g, variants: 1 }); return; }
+        stats.nearDup += g.count;
+        const best = g.count > m.count || (g.count === m.count && g.text.length > m.text.length) ? g : m;
+        merged.set(k, { ...best, count: m.count + g.count, pids: m.pids.concat(g.pids), dates: m.dates.concat(g.dates), variants: m.variants + 1 });
+      });
+      reps = [...merged.values()];
+    }
+    const now = new Date().toISOString();
+    const entries = [];
+    for (const g of reps) {
+      const html = textToHtml(g.text);
+      const hash = textHash(html);
+      if (existingHashes.has(hash)) { stats.alreadyInLibrary++; continue; }
+      const mod = modalityFromText(g.type, g.text);
+      stats.byModality[mod] = (stats.byModality[mod] || 0) + 1;
+      const dates = g.dates.filter(Boolean).sort();
+      entries.push({ id: 'imp-' + hash, Source: 'import', Modality: mod, Contrast: /post\s*(iv\s*)?contrast|with\s+contrast|gadolinium|enhanc/i.test(g.text.split('\n')[0]) ? 'Contrast' : '',
+        Region: detectRegion(html), Title: titleOf(html), Html: html, Hash: hash, Keywords: '', Count: g.count, Variants: g.variants || 1,
+        PIDs: g.pids.slice(0, 30), FirstDate: dates[0] || '', LastDate: dates[dates.length - 1] || '', Favorite: false, Uses: 0, CreatedBy: user, CreatedAt: now, UpdatedAt: now });
+    }
+    stats.added = entries.length;
+    return { entries, stats };
+  }
+
   // the reports are in English: the "IMPRESSION/FINDINGS" style matches the existing reports of the department
-  window.RW_Library = { MODALITIES, REGIONS, regionName, normalizeModality, detectRegion, titleOf, textHash, entryFromReport, topSentences, search, plain, BUILTIN };
+  window.RW_Library = { MODALITIES, REGIONS, regionName, normalizeModality, detectRegion, titleOf, textHash, entryFromReport, topSentences, search, plain, BUILTIN,
+    cleanText, textToHtml, importRaw, nearClusters, modalityFromText };
 })();
 /* ==================== Main Application ==================== */
 (function () {
@@ -4025,7 +4254,7 @@ window.RW_LEXICON = (function () {
   const modOptions = sel => RW_Library.MODALITIES.map(([v, l]) => `<option value="${v}" ${v === sel ? 'selected' : ''}>${esc(l)}</option>`).join('');
   const regOptions = (sel, all = 'كل المناطق') => `<option value="">${all}</option>` + RW_Library.REGIONS.map(([v, l]) => `<option value="${v}" ${v === sel ? 'selected' : ''}>${esc(l)}</option>`).join('');
   const SRC_AR = { builtin: 'مرجع جاهز', report: 'من تقاريرنا', user: 'مضاف يدوياً', import: 'مستورد' };
-  const libBadges = e => `<span class="badge">${esc(e.Modality)}</span><span class="badge local">${esc(RW_Library.regionName(e.Region))}</span><span class="badge src-${esc(e.Source)}">${SRC_AR[e.Source] || esc(e.Source)}</span>${e.Contrast ? `<span class="badge">${esc(e.Contrast)}</span>` : ''}${e.Favorite ? '<span class="fav-on" title="مفضلة">⭐</span>' : ''}`;
+  const libBadges = e => `<span class="badge">${esc(e.Modality)}</span><span class="badge local">${esc(RW_Library.regionName(e.Region))}</span><span class="badge src-${esc(e.Source)}">${SRC_AR[e.Source] || esc(e.Source)}</span>${e.Contrast ? `<span class="badge">${esc(e.Contrast)}</span>` : ''}${e.Count > 1 ? `<span class="badge fb" title="عدد التقارير المتطابقة او شبه المتطابقة">تكرر ${e.Count} مرة</span>` : ''}${e.Favorite ? '<span class="fav-on" title="مفضلة">⭐</span>' : ''}`;
 
   /* ================= Spelling engine bootstrap ================= */
   S.spellReady = false;
@@ -6558,14 +6787,7 @@ window.RW_LEXICON = (function () {
       $('#lb-export').onclick = () => download(`library_${today()}.json`, JSON.stringify({ app: 'report-writer-library', version: 1, exported: new Date().toISOString(), entries: rows }), 'application/json');
       $('#lb-import').onchange = async e => {
         const file = e.target.files[0]; e.target.value = ''; if (!file) return;
-        try {
-          const data = JSON.parse(await file.text()); const list = (data.entries || data).filter(x => x && x.Html && x.Modality);
-          if (!list.length) throw new Error('لا توجد تقارير صالحة في الملف');
-          const have = new Set(all.map(x => x.Hash || RW_Library.textHash(x.Html)));
-          const add = list.filter(x => !have.has(x.Hash || RW_Library.textHash(x.Html))).map(x => ({ ...x, id: x.Source === 'builtin' ? x.id : 'imp-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), Source: x.Source === 'builtin' ? 'builtin' : 'import', PID: undefined, Hash: RW_Library.textHash(x.Html), UpdatedAt: new Date().toISOString() }));
-          await DB.bulkPut('referenceReports', add);
-          toast(`تم استيراد ${add.length} تقرير (تم تجاهل ${list.length - add.length} مكرر)`); routes.library();
-        } catch (er) { toast(errMsg(er), 'err'); }
+        try { await importLibraryFile(file, all); } catch (er) { toast(errMsg(er), 'err'); }
       };
       $('#lb-backfill').onclick = async () => {
         const pts = (await DB.all('patients')).filter(x => hasText(x.RTXT));
@@ -6575,6 +6797,48 @@ window.RW_LEXICON = (function () {
     }
     draw();
   };
+
+  /**
+   * Import into the library:
+   *  - a library export / prepared file  {entries:[{Html, Modality, ...}]}
+   *  - a raw report collection           [{PID, date, TestType, RTXT}]  (e.g. RTXT_all.json)
+   * Raw reports are cleaned (spacing, punctuation, certain spelling fixes), de-duplicated (exact + near)
+   * and never duplicate what is already in the library. The dictionary then learns from them.
+   */
+  async function importLibraryFile(file, existing) {
+    toast('جاري قراءة الملف…', 'info');
+    const data = JSON.parse(await file.text());
+    const arr = Array.isArray(data) ? data : (data.entries || data.reports || data.rows || []);
+    if (!arr.length) throw new Error('الملف لا يحتوي تقارير');
+    const have = new Set(existing.map(x => x.Hash || RW_Library.textHash(x.Html)));
+    const raw = arr.some(x => x && (x.RTXT != null) && !x.Html);
+    let add, stats;
+    if (raw) {
+      const r = RW_Library.importRaw(arr, { corrections: RW_LEXICON.corrections, safe: RW_LEXICON.safeCorrections, existingHashes: have, user: S.user.UserName });
+      add = r.entries; stats = r.stats;
+    } else {
+      const list = arr.filter(x => x && x.Html && x.Modality);
+      add = list.filter(x => !have.has(x.Hash || RW_Library.textHash(x.Html))).map(x => ({ ...x,
+        id: x.Source === 'builtin' || /^imp-/.test(x.id || '') ? x.id : 'imp-' + RW_Library.textHash(x.Html),
+        Source: x.Source === 'builtin' ? 'builtin' : 'import', PID: undefined, Hash: x.Hash || RW_Library.textHash(x.Html), UpdatedAt: new Date().toISOString() }));
+      stats = { total: arr.length, added: add.length, alreadyInLibrary: list.length - add.length, exactDup: 0, nearDup: 0, empty: arr.length - list.length, changes: new Map() };
+    }
+    const topFix = [...(stats.changes || new Map())].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, n]) => `${k} (${n})`).join('، ');
+    const ok = await showModal({ title: `استيراد ${file.name}`,
+      message: `${stats.total} تقرير في الملف ← ${add.length} تقرير جديد سيضاف للمكتبة.\n`
+        + (raw ? `تكرار مطابق: ${stats.exactDup} · شبه مطابق: ${stats.nearDup} · فارغ/غير صالح: ${stats.empty} · موجود مسبقاً: ${stats.alreadyInLibrary}\nتصحيحات تلقائية: ${topFix || 'لا شيء'}\n` : `موجود مسبقاً: ${stats.alreadyInLibrary}\n`)
+        + 'لا يتم استيراد اسماء او هواتف المرضى. تصحيح الاملاء التلقائي يشمل الاخطاء المؤكدة فقط؛ الباقي يظهر كاقتراح عند الكتابة.',
+      confirmText: `اضافة ${add.length} تقرير`, cancelText: 'الغاء' });
+    if (!ok || !add.length) return;
+    for (let i = 0; i < add.length; i += 300) { await DB.bulkPut('referenceReports', add.slice(i, i + 300)); toast(`جاري الحفظ… ${Math.min(i + 300, add.length)}/${add.length}`, 'info'); }
+    // learn the vocabulary of the department from patients + the whole library
+    const lib = await DB.all('referenceReports');
+    await Dict.learnFromReports([...(await DB.all('patients')), ...lib.map(x => ({ RTXT: x.Html }))], Spell);
+    await reloadDictionary();
+    await Acct.log({ user: S.user.UserName, action: 'Library updated', description: `استيراد ${add.length} تقرير من ${file.name} (تكرار ${stats.exactDup + stats.nearDup})` });
+    toast(`تمت اضافة ${add.length} تقرير الى المكتبة المرجعية`);
+    if (/^#library(\/|$)/.test(location.hash)) routes.library();   // never redraw a screen the user moved on to
+  }
 
   async function libraryEditor(id) {
     const old = id ? await DB.get('referenceReports', decodeURIComponent(id)) : null;

@@ -4,3 +4,8 @@ migration/
 *.json.bak
 report-writer-backup_*.json
 __pycache__/
+
+# department report collections (patient data) - never commit
+RTXT*.json
+RTXT*.zip
+reports-library-import*.json

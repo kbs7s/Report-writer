@@ -53,6 +53,18 @@ There are 7 built-in templates (4 report, 3 invoice), which can be edited and re
 - **Library page (المكتبة المرجعية):** filter by modality, region and source, and view, copy or favourite entries. Managers can also add, edit, delete, import/export, and re-scan saved reports. Members can read only.
 - **Sync:** stored in the synced `referenceReports` store, so with Firebase connected every device shares one growing library.
 
+### Importing a large collection of earlier reports
+
+On the library page, **استيراد** accepts a raw collection (`[{PID, date, TestType, RTXT}]`, e.g. `RTXT_all.json`) or a library export. Before anything is saved, a preview shows the counts.
+
+The import works in four steps:
+1. **Cleaning:** fixes spaces before punctuation, missing spaces after it, `,,`/`..`, repeated words (`fluid-fluid level` is kept), and `&` spacing. Only misspellings listed as *certain* are corrected (`RW_LEXICON.safeCorrections`); ambiguous ones (e.g. `abd`) stay suggestions.
+2. **De-duplication:** exact copies are removed, and near copies (MinHash, ≥90 % word-trigram similarity) are merged. Each entry keeps how many times it occurred and the PIDs.
+3. **Classification:** the modality is inferred from the text when the label is wrong, and the region from the title line.
+4. **Learning:** the dictionary learns from the result. Re-importing the same file adds nothing.
+
+Tested with the department's 3,928 reports: 3,280 entries, about 2 s in the browser. The patient reports themselves are never modified.
+
 ## Database (IndexedDB `report-writer`, version 5)
 
 The upgrade from v1 only **adds** stores, so existing records are never cleared:

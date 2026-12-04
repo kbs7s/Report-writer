@@ -296,26 +296,55 @@
     };
 
     const NEG = /\b(no|not|without|absent|absence of|negative for|free of|nor|rule out|r\/o)\b/i;
-    const LATERAL = /\b(left|right|rt|lt|bilateral|both|upper|lower|medial|lateral)\b/i;
+    // lines that describe the request / history / differential, not findings
+    const CONTEXT = /^\s*(clinical|history|indication|known|a known|case of|evaluation|follow[- ]?up|ddx|differential|r\/o|to exclude|referr|compar)/i;
+    const singular = (t, all) => (/(is|us)$/.test(t) ? t : /(ss|sh|ch|x)es$/.test(t) ? t.slice(0, -2) : /i$/.test(t) && all.includes(t.slice(0, -1) + 'us') ? t.slice(0, -1) + 'us' : /[^s]s$/.test(t) ? t.slice(0, -1) : t);
+    const LEVELS = s => new Set((s.toUpperCase().match(/\b[CTLDS]\d{1,2}(\s*[-/]\s*[CTLDS]?\d{1,2})?\b/g) || []).map(x => x.replace(/\s/g, '')));
+    let ANAT = null;
+    const anatomyOf = s => {
+      if (!ANAT) { const w = (window.RW_LEXICON && window.RW_LEXICON.words) || {}; ANAT = new Set(Object.keys(w).filter(k => w[k] === 'anatomy')); ['gb', 'ub', 'cbd', 'chd', 'bony', 'bone', 'bones', 'osseous', 'skeletal'].forEach(x => ANAT.add(x)); }
+      return new Set((s.toLowerCase().match(/[a-z]+/g) || []).filter(x => ANAT.has(x)));
+    };
+    /* "no X" and an affirmative "X" in the same report, about the SAME organ (or both without one).
+       Always only information: it is a prompt to re-read, never a diagnosis. */
     function contradictions(text) {
       const out = [];
       const terms = (window.RW_LEXICON && window.RW_LEXICON.findingTerms) || [];
       const sentences = []; const re = /[^.!?\n]+/g; let m;
-      while ((m = re.exec(text))) sentences.push({ s: m[0], start: m.index });
-      const bases = [...new Set(terms.map(t => t.replace(/(es|s)$/, '').replace(/i$/, 'u')))]; // fractures->fracture, calculi->calculu(s)
-      for (const term of bases) {
-        const tRe = new RegExp(`\\b${term}(s|es|i)?\\b`, 'i');
+      let lastLevels = new Set();   // a level heading ("L4-L5:") applies to the following sentences
+      while ((m = re.exec(text))) {
+        const lv = LEVELS(m[0]); if (lv.size) lastLevels = lv;
+        if (!CONTEXT.test(m[0])) sentences.push({ s: m[0], start: m.index, anat: null, levels: lv.size ? lv : lastLevels });
+      }
+      const bases = [...new Set(terms.map(t => singular(t, terms)))];
+      for (const base of bases) {
+        const forms = [base, base + 's', base + 'es']; if (base.endsWith('us')) forms.push(base.slice(0, -2) + 'i');
+        const tRe = new RegExp(`\\b(${forms.join('|')})\\b(?!\\s+effect)`, 'i');
         const neg = [], pos = [];
         for (const x of sentences) {
-          if (!tRe.test(x.s)) continue;
-          const before = x.s.slice(0, x.s.search(tRe));
-          (NEG.test(before) ? neg : pos).push(x);
+          const at = x.s.search(tRe); if (at < 0) continue;
+          (NEG.test(x.s.slice(0, at)) ? neg : pos).push(x);
         }
-        if (neg.length && pos.length) {
-          const lat = LATERAL.test(neg[0].s) || LATERAL.test(pos[0].s);
-          out.push({ level: lat ? 'info' : 'warning', code: 'contradiction', start: pos[0].start, end: pos[0].start + pos[0].s.length,
-            text: term, message: `عبارات قد تكون متناقضة حول "${term}": «${neg[0].s.trim().slice(0, 60)}» و «${pos[0].s.trim().slice(0, 60)}» — يرجى المراجعة` });
-        }
+        if (!neg.length || !pos.length) continue;
+        let pair = null;
+        for (const a of neg) { a.anat = a.anat || anatomyOf(a.s);
+          for (const b of pos) { b.anat = b.anat || anatomyOf(b.s);
+            // a statement without an organ ("No fractures") covers the whole study; otherwise the organ must match
+            const la = a.levels, lb = b.levels;
+            const otherLevel = la.size && lb.size && ![...la].some(x => lb.has(x));
+            const side = x => (/\b(bilateral|both)\b/i.test(x) ? 'both' : /\b(left|lt)\b/i.test(x) ? (/\b(right|rt)\b/i.test(x) ? 'both' : 'L') : /\b(right|rt)\b/i.test(x) ? 'R' : '');
+            const sa = side(a.s), sb = side(b.s);
+            const otherSide = sa && sb && sa !== 'both' && sb !== 'both' && sa !== sb;
+            // "no significant X" + "minimal X" agree with each other
+            const graded = (/\bno\s+(significant|gross|definite|major|obvious|large|appreciable|marked)\b/i.test(a.s) && /\b(minimal|mild|small|tiny|subtle|trace|slight)\b/i.test(b.s))
+              || /\bno\s+(additional|other|further|new|second|more)\b/i.test(a.s);   // "no other lesion" implies one exists
+            const same = !otherLevel && !otherSide && !graded && (!a.anat.size || [...a.anat].some(x => b.anat.has(x)));
+            if (same) { pair = [a, b]; break; } }
+          if (pair) break; }
+        if (!pair) continue;
+        const [a, b] = pair;
+        out.push({ level: 'info', code: 'contradiction', start: b.start, end: b.start + b.s.length,
+          text: base, message: `عبارات قد تكون متناقضة حول "${base}": «${a.s.trim().slice(0, 60)}» و «${b.s.trim().slice(0, 60)}» — يرجى المراجعة` });
       }
       return out;
     }

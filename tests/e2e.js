@@ -387,6 +387,32 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   await p.fill('#f-q', 'malleolus'); await p.waitForTimeout(400);
   check('admin adds a new reference; searchable', (await p.textContent('#lb-list')).includes('ANKLE X-RAY'));
   await p.screenshot({ path: path.join(OUT, 'L-library-page.png') });
+  // import of a raw report collection (same shape as RTXT_all.json) — synthetic data
+  const rawRows = [];
+  const base = 'Lumbosacral SPINE MRI WITH MEYLOGRAM\n\nNo disc dehydration . No disc space narrowing . No osteophytes . No anterolisthesis . No endplate degenerative bone changes.\n\nNormal visualized part of spinal cord , no detectable masses.\n\nNo discitis changes. No compressed fractures. Normal paravertebral soft tissues and normal facet joints at all levels.';
+  for (let i = 0; i < 6; i++) rawRows.push({ source_file: '2026-01', PID: String(2601001 + i), date: '2026-01-0' + (i + 1), TestType: 'MRI', RTXT: i === 5 ? base + '\n\nPlease correlate clinically .' : base });
+  rawRows.push({ PID: '2601010', date: '2026-01-10', TestType: 'Ct', RTXT: 'CT ABDOMEN\n\nBilateral hydrourter with mild ascities ,, no soild masses.The liver is normal.' });
+  rawRows.push({ PID: '2601011', date: '2026-01-11', TestType: 'Report', RTXT: 'x' });
+  const rawFile = path.join(OUT, 'raw-reports.json'); fs.writeFileSync(rawFile, JSON.stringify(rawRows));
+  await p.goto(URL + '#library'); await p.waitForSelector('#lb-import', { state: 'attached' });
+  const libBefore = await p.evaluate(async () => (await DB.all('referenceReports')).length);
+  await p.setInputFiles('#lb-import', rawFile);
+  await p.waitForSelector('#modal-root.open', { timeout: 15000 });
+  const dlg = await p.textContent('#modal-root');
+  check('raw import preview: 8 reports → 2 new (5 exact + near duplicates merged, 1 invalid)', /8 تقرير في الملف ← 2 تقرير جديد/.test(dlg), dlg.slice(0, 200));
+  await p.click('[data-m="ok"]');
+  await p.waitForFunction(n => DB.all('referenceReports').then(l => l.length >= n + 2), libBefore, { timeout: 20000 });
+  const imp = await p.evaluate(async () => (await DB.all('referenceReports')).filter(e => e.Source === 'import'));
+  const spine = imp.find(e => /SPINE/.test(e.Title)), ct = imp.find(e => e.Modality === 'CT');
+  check('duplicates merged with their count (6×)', spine && spine.Count === 6);
+  check('imported text cleaned: spacing, ",,", certain spelling fixes', ct && /hydroureter with mild ascites, no solid masses\. The liver/.test(ct.Html) && spine && /MYELOGRAM/.test(spine.Html) && !/ \./.test(spine.Html), ct && ct.Html);
+  check('no PIDs of patients stored as patient records', (await p.evaluate(async () => (await DB.all('patients')).some(x => String(x.PID) === '2601001'))) === false);
+  await p.waitForTimeout(400);
+  await p.setInputFiles('#lb-import', rawFile);
+  const again = await p.waitForFunction(() => /← 0 تقرير جديد/.test((document.querySelector('#modal-root.open') || {}).textContent || ''), null, { timeout: 15000 }).then(() => true).catch(() => false);
+  check('importing the same file again adds nothing', again);
+  if (await p.isVisible('#modal-root.open [data-m="cancel"]')) await p.click('#modal-root.open [data-m="cancel"]');
+
   await register('مريض سونار', '2027-01-07', 'US', 'Native');
   const usP = await p.evaluate(async () => (await DB.all('patients')).find(x => x.PName === 'مريض سونار'));
   check('registering a US exam works', usP && usP.TestType === 'US');

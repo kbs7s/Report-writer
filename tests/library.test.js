@@ -7,7 +7,7 @@ const L = w.RW_Library;
   check('unique ids', new Set(L.BUILTIN.map(e => e.id)).size === L.BUILTIN.length);
   check('every built-in has findings + impression', L.BUILTIN.every(e => /FINDINGS/.test(e.Html) && /IMPRESSION/.test(e.Html)));
   const regions = [['<div>BRAIN MRI native</div>', 'brain'], ['<div>Lumbosacral SPINE MRI WITH MYELOGRAM</div>', 'spine'], ['<div>Abdominal ultrasound</div><div>Liver normal</div>', 'abdomen'],
-    ['<div>KNEE MRI</div>', 'msk'], ['<div>CHEST X-RAY</div>', 'chest'], ['<div>Pelvic US</div><div>uterus normal</div>', 'pelvis'], ['<div>Thyroid scan</div>', 'sinus'], ['<div>Doppler of lower limb veins</div>', 'vascular']];
+    ['<div>KNEE MRI</div>', 'msk'], ['<div>EXAMINATION MRI Cervical Spine with Myelogram</div><div>CLINICAL INFORMATION Neck pain</div>', 'spine'], ['<div>CHEST X-RAY</div>', 'chest'], ['<div>Pelvic US</div><div>uterus normal</div>', 'pelvis'], ['<div>Thyroid scan</div>', 'sinus'], ['<div>Doppler of lower limb veins</div>', 'vascular']];
   for (const [h, r] of regions) check(`region of "${L.plain(h).split('\n')[0]}" = ${r}`, L.detectRegion(h) === r, L.detectRegion(h));
   for (const [t, m] of [['MRI', 'MRI'], ['Ct', 'CT'], ['US', 'US'], ['Ultrasound', 'US'], ['X-RAY', 'X-RAY'], ['XRAY', 'X-RAY'], ['CR', 'X-RAY']]) check(`modality ${t} -> ${m}`, L.normalizeModality(t) === m);
   const e = L.entryFromReport({ PID: 2612001, PName: 'علي حسين', PHONE: '07701234567', TestType: 'Ct', Contrast: 'Native', PAGE: '70', RTXT: '<div>CT BRAIN</div><div>No acute bleed.</div>' }, 'dr');
@@ -26,5 +26,31 @@ const L = w.RW_Library;
   const bad = new Map();
   for (const b of L.BUILTIN) for (const f of E.analyze(L.plain(b.Html), { quality: false }).findings) if (['error', 'warning', 'unverified'].includes(f.level)) bad.set(f.text, (bad.get(f.text) || '') + ' ' + b.id);
   check(`built-in references pass the spelling assistant (${bad.size} flagged)`, bad.size === 0, [...bad.keys()]);
+  summary();
+})();
+
+// ---------- cleaning + import of large collections ----------
+(async () => {
+  const LX = w.RW_LEXICON;
+  const opt = { corrections: LX.corrections, safe: LX.safeCorrections };
+  const c = L.cleanText('MRI BRAIN\n\nNormal looking seller &supra seller area , no SOL .No hydrourter ,, no ascities.  The the kidneys are normal.\nMild abd edema', opt);
+  check('cleaning: punctuation spacing, ",,", missing space, repeated word', c.text.includes('area, no SOL. No') && !c.text.includes(',,') && /The kidneys/.test(c.text) && !/The the/i.test(c.text), c.text);
+  check('cleaning: certain spelling fixed, seller→sellar in context', c.text.includes('hydroureter') && c.text.includes('ascites') && c.text.includes('sellar & supra sellar area'), c.text);
+  check('cleaning: ambiguous "abd" NOT auto-corrected', c.text.includes('Mild abd edema'));
+  check('cleaning keeps the term "fluid-fluid level"', L.cleanText('cyst with fluid fluid level', opt).text === 'cyst with fluid-fluid level');
+  const rows = [
+    { PID: '1', date: '2025-08-01', TestType: 'MRI', RTXT: 'BRAIN MRI\n\nNormal gray and white matter signal intensity  and differentiation. No restricted diffusion to suggest acute infarction. No intra or extra axial collection or hemorrhage. No mass effect or midline shift. The ventricular system and basal cisterns are normal in size and configuration. Basal ganglia, thalami, brainstem and cerebellum are normal. Normal sellar and suprasellar region. Normal craniocervical junction. Normal flow voids of the major intracranial vessels. Please correlate clinically .' },
+    { PID: '2', date: '2025-08-02', TestType: 'MRI', RTXT: 'BRAIN MRI\n\nNormal gray and white matter signal intensity and differentiation. No restricted diffusion to suggest acute infarction. No intra or extra axial collection or hemorrhage. No mass effect or midline shift. The ventricular system and basal cisterns are normal in size and configuration. Basal ganglia, thalami, brainstem and cerebellum are normal. Normal sellar and suprasellar region. Normal craniocervical junction. Normal flow voids of the major intracranial vessels. Please correlate clinically.' },   // exact dup after cleaning
+    { PID: '3', date: '2025-08-03', TestType: 'MRI', RTXT: 'BRAIN MRI\n\nNormal gray and white matter signal intensity and differentiation. No restricted diffusion to suggest acute infarction. No intra or extra axial collection or hemorrhage. No mass effect or midline shift. The ventricular system and basal cisterns are normal in size and configuration. Basal ganglia, thalami, brainstem and cerebellum are normal. Normal sellar and suprasellar region. Normal craniocervical junction. Normal flow voids of the major intracranial vessels. Please correlate clinically and compare with old images.' }, // near dup
+    { PID: '4', date: '2025-08-04', TestType: 'Report', RTXT: 'CT KUB\n\nRight renal stone 5 mm with mild hydronephrosis. Normal left kidney. Normal urinary bladder.' },
+    { PID: '5', date: '2025-08-05', TestType: 'c', RTXT: 'x' },
+  ];
+  const { entries, stats } = L.importRaw(rows, opt);
+  check(`import: 5 rows → ${entries.length} entries (1 exact dup, 1 near dup, 1 empty)`, entries.length === 2 && stats.exactDup === 1 && stats.nearDup === 1 && stats.empty === 1, stats);
+  const brain = entries.find(e => e.Region === 'brain');
+  check('import: duplicate counts and PIDs kept on the merged entry', brain.Count === 3 && brain.PIDs.length === 3);
+  check('import: wrong exam label ("Report") inferred from text → CT', entries.find(e => e.Region === 'abdomen').Modality === 'CT');
+  const again = L.importRaw(rows, { ...opt, existingHashes: new Set(entries.map(e => e.Hash)) });
+  check('re-importing the same file adds nothing', again.entries.length === 0 && again.stats.alreadyInLibrary === 2);
   summary();
 })();

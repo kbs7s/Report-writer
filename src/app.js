@@ -325,7 +325,7 @@
   const modOptions = sel => RW_Library.MODALITIES.map(([v, l]) => `<option value="${v}" ${v === sel ? 'selected' : ''}>${esc(l)}</option>`).join('');
   const regOptions = (sel, all = 'كل المناطق') => `<option value="">${all}</option>` + RW_Library.REGIONS.map(([v, l]) => `<option value="${v}" ${v === sel ? 'selected' : ''}>${esc(l)}</option>`).join('');
   const SRC_AR = { builtin: 'مرجع جاهز', report: 'من تقاريرنا', user: 'مضاف يدوياً', import: 'مستورد' };
-  const libBadges = e => `<span class="badge">${esc(e.Modality)}</span><span class="badge local">${esc(RW_Library.regionName(e.Region))}</span><span class="badge src-${esc(e.Source)}">${SRC_AR[e.Source] || esc(e.Source)}</span>${e.Contrast ? `<span class="badge">${esc(e.Contrast)}</span>` : ''}${e.Favorite ? '<span class="fav-on" title="مفضلة">⭐</span>' : ''}`;
+  const libBadges = e => `<span class="badge">${esc(e.Modality)}</span><span class="badge local">${esc(RW_Library.regionName(e.Region))}</span><span class="badge src-${esc(e.Source)}">${SRC_AR[e.Source] || esc(e.Source)}</span>${e.Contrast ? `<span class="badge">${esc(e.Contrast)}</span>` : ''}${e.Count > 1 ? `<span class="badge fb" title="عدد التقارير المتطابقة او شبه المتطابقة">تكرر ${e.Count} مرة</span>` : ''}${e.Favorite ? '<span class="fav-on" title="مفضلة">⭐</span>' : ''}`;
 
   /* ================= Spelling engine bootstrap ================= */
   S.spellReady = false;
@@ -2858,14 +2858,7 @@
       $('#lb-export').onclick = () => download(`library_${today()}.json`, JSON.stringify({ app: 'report-writer-library', version: 1, exported: new Date().toISOString(), entries: rows }), 'application/json');
       $('#lb-import').onchange = async e => {
         const file = e.target.files[0]; e.target.value = ''; if (!file) return;
-        try {
-          const data = JSON.parse(await file.text()); const list = (data.entries || data).filter(x => x && x.Html && x.Modality);
-          if (!list.length) throw new Error('لا توجد تقارير صالحة في الملف');
-          const have = new Set(all.map(x => x.Hash || RW_Library.textHash(x.Html)));
-          const add = list.filter(x => !have.has(x.Hash || RW_Library.textHash(x.Html))).map(x => ({ ...x, id: x.Source === 'builtin' ? x.id : 'imp-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), Source: x.Source === 'builtin' ? 'builtin' : 'import', PID: undefined, Hash: RW_Library.textHash(x.Html), UpdatedAt: new Date().toISOString() }));
-          await DB.bulkPut('referenceReports', add);
-          toast(`تم استيراد ${add.length} تقرير (تم تجاهل ${list.length - add.length} مكرر)`); routes.library();
-        } catch (er) { toast(errMsg(er), 'err'); }
+        try { await importLibraryFile(file, all); } catch (er) { toast(errMsg(er), 'err'); }
       };
       $('#lb-backfill').onclick = async () => {
         const pts = (await DB.all('patients')).filter(x => hasText(x.RTXT));
@@ -2875,6 +2868,48 @@
     }
     draw();
   };
+
+  /**
+   * Import into the library:
+   *  - a library export / prepared file  {entries:[{Html, Modality, ...}]}
+   *  - a raw report collection           [{PID, date, TestType, RTXT}]  (e.g. RTXT_all.json)
+   * Raw reports are cleaned (spacing, punctuation, certain spelling fixes), de-duplicated (exact + near)
+   * and never duplicate what is already in the library. The dictionary then learns from them.
+   */
+  async function importLibraryFile(file, existing) {
+    toast('جاري قراءة الملف…', 'info');
+    const data = JSON.parse(await file.text());
+    const arr = Array.isArray(data) ? data : (data.entries || data.reports || data.rows || []);
+    if (!arr.length) throw new Error('الملف لا يحتوي تقارير');
+    const have = new Set(existing.map(x => x.Hash || RW_Library.textHash(x.Html)));
+    const raw = arr.some(x => x && (x.RTXT != null) && !x.Html);
+    let add, stats;
+    if (raw) {
+      const r = RW_Library.importRaw(arr, { corrections: RW_LEXICON.corrections, safe: RW_LEXICON.safeCorrections, existingHashes: have, user: S.user.UserName });
+      add = r.entries; stats = r.stats;
+    } else {
+      const list = arr.filter(x => x && x.Html && x.Modality);
+      add = list.filter(x => !have.has(x.Hash || RW_Library.textHash(x.Html))).map(x => ({ ...x,
+        id: x.Source === 'builtin' || /^imp-/.test(x.id || '') ? x.id : 'imp-' + RW_Library.textHash(x.Html),
+        Source: x.Source === 'builtin' ? 'builtin' : 'import', PID: undefined, Hash: x.Hash || RW_Library.textHash(x.Html), UpdatedAt: new Date().toISOString() }));
+      stats = { total: arr.length, added: add.length, alreadyInLibrary: list.length - add.length, exactDup: 0, nearDup: 0, empty: arr.length - list.length, changes: new Map() };
+    }
+    const topFix = [...(stats.changes || new Map())].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, n]) => `${k} (${n})`).join('، ');
+    const ok = await showModal({ title: `استيراد ${file.name}`,
+      message: `${stats.total} تقرير في الملف ← ${add.length} تقرير جديد سيضاف للمكتبة.\n`
+        + (raw ? `تكرار مطابق: ${stats.exactDup} · شبه مطابق: ${stats.nearDup} · فارغ/غير صالح: ${stats.empty} · موجود مسبقاً: ${stats.alreadyInLibrary}\nتصحيحات تلقائية: ${topFix || 'لا شيء'}\n` : `موجود مسبقاً: ${stats.alreadyInLibrary}\n`)
+        + 'لا يتم استيراد اسماء او هواتف المرضى. تصحيح الاملاء التلقائي يشمل الاخطاء المؤكدة فقط؛ الباقي يظهر كاقتراح عند الكتابة.',
+      confirmText: `اضافة ${add.length} تقرير`, cancelText: 'الغاء' });
+    if (!ok || !add.length) return;
+    for (let i = 0; i < add.length; i += 300) { await DB.bulkPut('referenceReports', add.slice(i, i + 300)); toast(`جاري الحفظ… ${Math.min(i + 300, add.length)}/${add.length}`, 'info'); }
+    // learn the vocabulary of the department from patients + the whole library
+    const lib = await DB.all('referenceReports');
+    await Dict.learnFromReports([...(await DB.all('patients')), ...lib.map(x => ({ RTXT: x.Html }))], Spell);
+    await reloadDictionary();
+    await Acct.log({ user: S.user.UserName, action: 'Library updated', description: `استيراد ${add.length} تقرير من ${file.name} (تكرار ${stats.exactDup + stats.nearDup})` });
+    toast(`تمت اضافة ${add.length} تقرير الى المكتبة المرجعية`);
+    if (/^#library(\/|$)/.test(location.hash)) routes.library();   // never redraw a screen the user moved on to
+  }
 
   async function libraryEditor(id) {
     const old = id ? await DB.get('referenceReports', decodeURIComponent(id)) : null;

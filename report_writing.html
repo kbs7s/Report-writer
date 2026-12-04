@@ -7831,7 +7831,9 @@ service cloud.firestore {
   };
 
   function parseConfig(text) {
-    const body = (text.match(/\{[\s\S]*\}/) || [''])[0];
+    // the full snippet from the Firebase console also has "import { initializeApp } …": take the object that holds apiKey
+    const src = String(text || '').replace(/^\s*\/\/.*$/gm, '');
+    const body = (src.match(/\{[^{}]*apiKey[^{}]*\}/) || src.match(/\{[\s\S]*\}/) || [''])[0];
     try { return JSON.parse(body); } catch (e) { /* try JS object literal */ }
     try { return JSON.parse(body.replace(/'/g, '"').replace(/([{,]\s*)([A-Za-z_]\w*)\s*:/g, '$1"$2":').replace(/,\s*}/g, '}')); }
     catch (e) { return null; }

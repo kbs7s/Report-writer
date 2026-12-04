@@ -53,6 +53,16 @@ There are 7 built-in templates (4 report, 3 invoice), which can be edited and re
 - **Library page (المكتبة المرجعية):** filter by modality, region and source, and view, copy or favourite entries. Managers can also add, edit, delete, import/export, and re-scan saved reports. Members can read only.
 - **Sync:** stored in the synced `referenceReports` store, so with Firebase connected every device shares one growing library.
 
+### Writing by sentences (the default way to write)
+
+Instead of starting from a whole draft report, the report is built sentence by sentence:
+- **Side panel "✍ الجمل والمرجع"**: every sentence from the library and from saved reports appears once, with how often it was used. The panel filters by exam type and region, and by section: technique / findings / impression. Ranking uses frequency plus your own use, so the sentences you pick most move to the top. Click a sentence to add it as a new line; Shift+click inserts it at the cursor.
+- **Completion while typing**: type a few letters of a sentence (e.g. `mild disc deh`) and matching sentences appear. **Tab** inserts the highlighted one, ↑↓ choose, Esc closes. It only shows at the end of a line, and it can be switched off in the panel.
+- **Region**: the region follows the title line (`MRI LUMBOSACRAL SPINE` → spine) until you pick one yourself.
+- **Whole reports** are still available under **"📄 تقارير كاملة"**. "عرض الجمل" opens a report as separate sentences, so you can take just one.
+
+Engine: `RW_Library.sentencesOf / sentenceBank / rankSentences / completeSentence`. Patient history lines (Clinical information, Examination, Age) are not turned into sentences. With the department's 3,280 reports the MRI bank holds 9,065 sentences; the panel opens in about 0.35 s and completion is immediate.
+
 ### Importing a large collection of earlier reports
 
 On the library page, **استيراد** accepts a raw collection (`[{PID, date, TestType, RTXT}]`, e.g. `RTXT_all.json`) or a library export. Before anything is saved, a preview shows the counts.

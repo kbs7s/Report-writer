@@ -318,3 +318,24 @@ body.writing-focus .ws3 .editor { min-height: calc(100vh - 190px); }
   .ws3[data-mpanel="assist"] #side-lib, .ws3[data-mpanel="preview"] #side-lib { display: none !important; }
 }
 .modal-box p { white-space: pre-line; }
+
+/* ---------- writing by sentences ---------- */
+.lb-mode { display: flex; gap: 4px; margin: 8px 0; }
+.lb-mode button, .lb-secs button { font: inherit; font-size: 13px; flex: 1; padding: 6px 8px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-2); border-radius: 8px; cursor: pointer; }
+.lb-mode button.active, .lb-secs button.active { background: var(--brand); border-color: var(--brand); color: #fff; }
+.lb-secs { display: flex; gap: 4px; margin-bottom: 6px; flex-wrap: wrap; }
+.lb-secs button { flex: 1 1 auto; font-size: 12px; padding: 4px 6px; }
+.lb-secs .num { opacity: .75; font-size: 11px; }
+.lb-slist { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; max-height: calc(100vh - 360px); min-height: 220px; overflow: auto; }
+.lb-sline, .lb-fs { font: inherit; font-size: 13px; direction: ltr; text-align: left; display: flex; gap: 6px; align-items: flex-start; padding: 5px 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 8px; cursor: pointer; width: 100%; }
+.lb-sline:hover, .lb-fs:hover { background: var(--brand-soft); border-color: var(--brand); }
+.lb-stext { flex: 1; line-height: 1.45; }
+.lb-sn { font-size: 11px; color: var(--text-3, #888); min-width: 22px; text-align: right; }
+.lb-stag { flex: none; font-size: 10px; line-height: 16px; width: 18px; height: 18px; text-align: center; border-radius: 50%; color: #fff; direction: rtl; margin-top: 1px; }
+.lb-stag.t-tech { background: #6b7280; } .lb-stag.t-find { background: #0072bc; } .lb-stag.t-imp { background: #b45309; }
+.lb-full .lb-fs { margin-top: 3px; }
+.ac-pop { position: fixed; z-index: 60; background: var(--surface); border: 1px solid var(--brand); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.18); padding: 4px; max-height: 300px; overflow: auto; }
+.ac-item { display: flex; gap: 6px; align-items: flex-start; padding: 6px 8px; border-radius: 7px; cursor: pointer; font-size: 13.5px; line-height: 1.4; }
+.ac-item > span:nth-child(2) { flex: 1; }
+.ac-item.on, .ac-item:hover { background: var(--brand-soft); }
+.ac-hint { font-size: 11px; color: var(--text-3, #888); padding: 3px 8px 1px; border-top: 1px solid var(--border); margin-top: 3px; }

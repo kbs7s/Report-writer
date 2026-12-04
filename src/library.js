@@ -64,6 +64,78 @@
     }
     return [...m.values()].sort((a, b) => b.n - a.n || a.text.length - b.text.length).slice(0, limit);
   }
+  /* ---------- sentence bank: write reports sentence by sentence instead of from a whole draft ---------- */
+  // section headings: technique · findings · impression (history/clinical lines are patient-specific and skipped)
+  const SEC_RX = /^\s*(techniques?|protocol|sequences|findings?|impressions?|conclusions?|opinion|comments?|recommendations?|clinical\s+(?:data|history|information|indications?|details)|history|indications?|examination|exam|reason\s+for\s+(?:exam|study)|age|sex)\b\s*[:\-–]?\s*(.*)$/i;
+  const secOf = w => /^(tech|proto|seq)/i.test(w) ? 'tech' : /^find/i.test(w) ? 'find' : /^(impr|concl|opin|comm|recomm)/i.test(w) ? 'imp' : 'hist';
+  const TECH_RX = /\b(sequences?|multiplanar|multi-?sequence|slices|protocol|were obtained|was performed|images? (?:were|was)|reformat\w*|(?:axial|sagittal|coronal) (?:t1|t2|flair|stir|images|sections|cuts|planes?)|post[- ]?contrast images)\b/i;
+  const sentKey = s => String(s).toLowerCase().replace(/\s+/g, ' ').replace(/[\s.;,]+$/, '').trim();
+  const SENT_CACHE = new WeakMap();
+  /** sentences of one report, each tagged with its section */
+  function sentencesOf(html) {
+    const lines = plain(html).split('\n').map(s => s.trim()).filter(Boolean);
+    const out = []; let sec = null;
+    lines.forEach((line, i) => {
+      // the first line is the exam title ("MRI OF THE right KNEE JOINT"), not a sentence to reuse
+      if (i === 0 && lines.length > 1 && line.length < 100 && !/[.]$/.test(line) && /\b(mri|ct|us|x-?ray|scan|ultrasound|sonograph|doppler|examination|study|mammo|of the)\b/i.test(line)) return;
+      let body = line; const m = line.match(SEC_RX);
+      // "Impression muscle spasm…" (no colon) only counts as a heading for the real section words
+      if (m && (/[:\-–]/.test(line.slice(m[1].length, m[1].length + 3)) || !m[2] || /^(impression|findings?|conclusion|technique|recommendations?)$/i.test(m[1]))) { sec = secOf(m[1]); body = m[2] || ''; }
+      else if (/^[A-Z][A-Z\s&/()-]{3,}:?$/.test(line)) return; // other heading in capitals
+      if (!body) return;
+      for (const raw of body.split(/(?<=[.!?])\s+(?=[A-Z(])/)) {
+        let s = raw.trim().replace(/^(?:[-•*·]+|\d{1,2}\s*[-.)])\s+/, '');
+        // "… normal. Impression: unremarkable MRA." — a heading inside the line starts a new section
+        const h = s.match(/^(impressions?|conclusions?|findings?|opinion|recommendations?)\s*:\s*(.+)$/i);
+        if (h) { sec = secOf(h[1]); s = h[2]; }
+        const s0 = sec === 'hist' ? 'hist' : TECH_RX.test(s) && (sec === 'tech' || !sec) ? 'tech' : sec === 'imp' ? 'imp' : 'find';
+        if (s0 === 'hist') continue;
+        if (s.length < 10 || s.length > 260 || !/[a-z]{3}/i.test(s)) continue;
+        out.push({ text: s.charAt(0).toUpperCase() + s.slice(1), section: s0 });
+      }
+    });
+    return out;
+  }
+  /** unique sentences across entries with frequency (weighted by how many reports an entry represents) */
+  function sentenceBank(entries) {
+    const m = new Map();
+    for (const e of entries) {
+      let ss = SENT_CACHE.get(e); if (!ss) { ss = sentencesOf(e.Html); SENT_CACHE.set(e, ss); }
+      const w = Math.max(1, +e.Count || 1); const seen = new Set();
+      for (const x of ss) {
+        const k = sentKey(x.text); if (!k || seen.has(k)) continue; seen.add(k);
+        let cur = m.get(k); if (!cur) { cur = { text: x.text, key: k, n: 0, sec: { tech: 0, find: 0, imp: 0 } }; m.set(k, cur); }
+        cur.n += w; cur.sec[x.section] += w;
+        if (!/[.!?]$/.test(cur.text) && /[.!?]$/.test(x.text)) cur.text = x.text; // prefer the variant with a full stop
+      }
+    }
+    return [...m.values()].map(x => ({ text: x.text, key: x.key, n: x.n, lc: x.key,
+      section: x.sec.imp > x.sec.find && x.sec.imp >= x.sec.tech ? 'imp' : x.sec.tech > x.sec.find ? 'tech' : 'find' }));
+  }
+  /** filter + rank the bank: section, search words, and the user's own usage */
+  function rankSentences(bank, { q = '', section = '', uses = {}, limit = 80 } = {}) {
+    const terms = String(q).toLowerCase().split(/\s+/).filter(Boolean);
+    const ql = terms.join(' ');
+    return bank.filter(x => (!section || x.section === section) && terms.every(t => x.lc.includes(t)))
+      .map(x => ({ x, s: (ql && x.lc.startsWith(ql) ? 1e6 : 0) + x.n + (uses[x.key] || 0) * 10 }))
+      .sort((a, b) => b.s - a.s || a.x.text.length - b.x.text.length).slice(0, limit).map(o => o.x);
+  }
+  /** completions for the sentence being typed ("no disc" → "No disc bulge or herniation.") */
+  function completeSentence(bank, fragment, { uses = {}, limit = 6 } = {}) {
+    const f = String(fragment || '').toLowerCase().replace(/\s+/g, ' ').trimStart();
+    if (f.replace(/\s/g, '').length < 3) return [];
+    const words = f.trim().split(' ');
+    const res = [];
+    for (const x of bank) {
+      if (x.lc.length <= f.trim().length) continue;
+      let tier = 0;
+      if (x.lc.startsWith(f)) tier = 3;
+      else if (words.length >= 2 && words.every((w, i) => (i === words.length - 1 && !/\s$/.test(f) ? new RegExp('\\b' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(x.lc) : x.lc.includes(w)))) tier = 1;
+      if (!tier) continue;
+      res.push({ x, s: tier * 1e6 + x.n + (uses[x.key] || 0) * 10 });
+    }
+    return res.sort((a, b) => b.s - a.s || a.x.text.length - b.x.text.length).slice(0, limit).map(o => o.x);
+  }
   function search(entries, { modality, region, q, contrast, source, favorites } = {}) {
     const terms = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
     return entries.filter(e => (!modality || e.Modality === modality) && (!region || e.Region === region) && (!contrast || !e.Contrast || e.Contrast === contrast)
@@ -303,5 +375,5 @@
 
   // the reports are in English: the "IMPRESSION/FINDINGS" style matches the existing reports of the department
   window.RW_Library = { MODALITIES, REGIONS, regionName, normalizeModality, detectRegion, titleOf, textHash, entryFromReport, topSentences, search, plain, BUILTIN,
-    cleanText, textToHtml, importRaw, nearClusters, modalityFromText };
+    cleanText, textToHtml, importRaw, nearClusters, modalityFromText, sentencesOf, sentenceBank, rankSentences, completeSentence, sentKey };
 })();

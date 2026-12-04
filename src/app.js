@@ -1132,7 +1132,8 @@
     const qKey = `Q-${p.PID}`;
     const qh = (await DB.get('reportQualityHistory', qKey)) || { id: qKey, PID: p.PID, Dismissed: [], History: [] };
     const dismissed = new Set(qh.Dismissed || []);
-    let sideTab = Store.get('rw.sideTab', 'assist');
+    let sideTab = Store.get('rw.sideTab', 'lib');
+    let libMode = Store.get('rw.libMode', 'sent') === 'full' ? 'full' : 'sent';
     const sideW = +Store.get('rw.sideW', '420');
 
     view().innerHTML = `
@@ -1277,7 +1278,7 @@
           <div class="side-tabs" id="side-tabs">
             <button data-t="assist" class="${sideTab === 'assist' ? 'active' : ''}">المساعد الذكي <span id="qa-badge" class="tab-count num"></span></button>
             <button data-t="preview" class="${sideTab === 'preview' ? 'active' : ''}">معاينة A4</button>
-            <button data-t="lib" class="${sideTab === 'lib' ? 'active' : ''}">📚 المرجع</button>
+            <button data-t="lib" class="${sideTab === 'lib' ? 'active' : ''}">✍ الجمل والمرجع</button>
           </div>
           <div class="side-body panel-assist ${sideTab === 'assist' ? '' : 'hidden'}" id="side-assist">
             <div class="qa-summary" id="qa-summary"></div>
@@ -1296,12 +1297,17 @@
               <input id="lb-q" class="ltr" placeholder="بحث: disc, fatty liver, fracture…">
               <label class="chk"><input type="checkbox" id="lb-fav"> ⭐ المفضلة</label>
             </div>
-            <div id="lb-sent" class="lb-sent"></div>
-            <div id="lb-res" class="lb-res"></div>
+            <div class="lb-mode" id="lb-mode">
+              <button data-m="sent" class="${libMode === 'sent' ? 'active' : ''}">✍ كتابة بالجمل</button>
+              <button data-m="full" class="${libMode === 'full' ? 'active' : ''}">📄 تقارير كاملة</button>
+            </div>
+            <div id="lb-sent" class="lb-sent ${libMode === 'sent' ? '' : 'hidden'}"></div>
+            <div id="lb-res" class="lb-res ${libMode === 'full' ? '' : 'hidden'}"></div>
           </div>
         </aside>
       </div>
-      <div id="sp-menu" class="sp-menu hidden" role="menu"></div>`;
+      <div id="sp-menu" class="sp-menu hidden" role="menu"></div>
+      <div id="ac-pop" class="ac-pop hidden" role="listbox" dir="ltr"></div>`;
 
     const ed = $('#ed');
     ed.innerHTML = sanitize(p.RTXT || '');
@@ -1813,45 +1819,127 @@
     });
     drawPhotos();
 
-    /* ---------- reference library tab: similar reports + frequent sentences ---------- */
-    let libAll = null, libRes = [], libSent = [];
-    const drawLib = async () => {
-      if (!libAll) libAll = (await DB.all('referenceReports')).filter(e => e.id !== `rep-${p.PID}`);
+    /* ---------- sentences + reference library tab ----------
+     * Main way of writing: pick sentences (technique / findings / impression) learned from the library and
+     * from every saved report, or let the editor complete the sentence being typed (Tab). Whole reports are
+     * still available under "تقارير كاملة" but are no longer the default starting point. */
+    let libAll = null, libRes = [], sentList = [], sentSec = Store.get('rw.sentSec', '');
+    const SEC_NAMES = { tech: ['التقنية', 'ت'], find: ['الموجودات', 'م'], imp: ['الخلاصة', 'خ'] };
+    const ensureLib = async () => { if (!libAll) libAll = (await DB.all('referenceReports')).filter(e => e.id !== `rep-${p.PID}`); return libAll; };
+    const bankCache = new Map();
+    const bankFor = async () => {
+      await ensureLib();
+      const k = $('#lb-mod').value + '|' + $('#lb-reg').value;
+      if (!bankCache.has(k)) bankCache.set(k, RW_Library.sentenceBank(RW_Library.search(libAll, { modality: $('#lb-mod').value, region: $('#lb-reg').value })));
+      return bankCache.get(k);
+    };
+    const sentUses = () => { try { return JSON.parse(Store.get('rw.sentUses', '{}')) || {}; } catch (e) { return {}; } };
+    const bumpUse = key => {
+      const u = sentUses(); u[key] = (u[key] || 0) + 1;
+      const keys = Object.keys(u); if (keys.length > 3000) keys.sort((x, y) => u[x] - u[y]).slice(0, keys.length - 3000).forEach(x => delete u[x]);
+      Store.set('rw.sentUses', JSON.stringify(u));
+    };
+    // the editor line (top-level block) that holds a node
+    const blockOf = n => { if (!n || n === ed) return null; while (n.parentNode && n.parentNode !== ed) n = n.parentNode; return n.parentNode === ed ? n : null; };
+    const textBefore = (block, r) => { const x = document.createRange(); x.selectNodeContents(block || ed); x.setEnd(r.startContainer, r.startOffset); return x.toString(); };
+    const textAfter = (block, r) => { const x = document.createRange(); x.selectNodeContents(block || ed); x.setStart(r.endContainer, r.endOffset); return x.toString(); };
+    const posAt = (root, off) => {
+      if (root.nodeType === 3) return [root, Math.min(off, root.data.length)];
+      const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let n, acc = 0;
+      while ((n = w.nextNode())) { if (acc + n.data.length >= off) return [n, off - acc]; acc += n.data.length; }
+      return null;
+    };
+    const caretRange = () => {
+      restoreSel();
+      if (!savedRange) { const r = document.createRange(); r.selectNodeContents(ed); r.collapse(false); selectRange(r); }
+      return getSelection().getRangeAt(0);
+    };
+    /** insert a sentence: on its own new line (default) or inline at the cursor */
+    const insertSentence = (x, inline) => {
+      if (readOnly || !x) return;
+      const r = caretRange(); const block = blockOf(r.startContainer);
+      let text = x.text;
+      if (inline) { const before = textBefore(block, r); if (before && !/\s$/.test(before)) text = ' ' + text; text += ' '; }
+      else if (block && block.textContent.trim()) {
+        const end = document.createRange(); end.selectNodeContents(block); end.collapse(false); selectRange(end);
+        document.execCommand('insertParagraph');
+      }
+      document.execCommand('insertText', false, text);
+      bumpUse(x.key); afterEdit(); saveSel();
+    };
+    const drawSent = async () => {
+      const bank = await bankFor();
+      const q = $('#lb-q').value.trim();
+      sentList = RW_Library.rankSentences(bank, { q, section: sentSec, uses: sentUses(), limit: 120 });
+      const counts = { '': bank.length }; for (const x of bank) counts[x.section] = (counts[x.section] || 0) + 1;
+      const mod = $('#lb-mod').value, reg = $('#lb-reg').value;
+      $('#lb-sent').innerHTML = `
+        <div class="lb-secs" id="lb-secs">${[['', 'الكل'], ['tech', SEC_NAMES.tech[0]], ['find', SEC_NAMES.find[0]], ['imp', SEC_NAMES.imp[0]]].map(([k, t]) =>
+          `<button data-sec="${k}" class="${sentSec === k ? 'active' : ''}">${t} <span class="num">${counts[k] || 0}</span></button>`).join('')}</div>
+        <label class="chk tiny"><input type="checkbox" id="lb-ac" ${Store.get('rw.ac', '1') === '1' ? 'checked' : ''}> اكمال الجملة تلقائياً اثناء الكتابة (Tab للادراج)</label>
+        <div class="tiny muted">جمل ${esc(mod)}${reg ? ' — ' + esc(RW_Library.regionName(reg)) : ''} مرتبة حسب التكرار واستخدامك · اضغط = سطر جديد · Shift+ضغط = مكان المؤشر</div>
+        <div class="lb-slist">${sentList.map((x, i) => `<button class="lb-sline" data-s="${i}" ${readOnly ? 'disabled' : ''} title="تكررت في ${x.n} تقرير">
+            <span class="lb-stag t-${x.section}" title="${SEC_NAMES[x.section][0]}">${SEC_NAMES[x.section][1]}</span>
+            <span class="lb-stext">${esc(x.text)}</span><span class="lb-sn num">${x.n}</span></button>`).join('')
+          || `<div class="empty-state small">${ICO.book}<p>لا توجد جمل مطابقة${q ? ' — جرّب كلمة اخرى' : ''}</p></div>`}</div>`;
+    };
+    const drawFull = async () => {
+      await ensureLib();
       const mod = $('#lb-mod').value, reg = $('#lb-reg').value, q = $('#lb-q').value.trim(), fav = $('#lb-fav').checked;
       libRes = RW_Library.search(libAll, { modality: mod, region: reg, q, favorites: fav }).slice(0, 60);
-      libSent = q || fav ? [] : RW_Library.topSentences(RW_Library.search(libAll, { modality: mod, region: reg }), 24);
-      $('#lb-sent').innerHTML = libSent.length ? `<div class="tiny muted">جمل متكررة في تقارير ${esc(mod)}${reg ? ' — ' + esc(RW_Library.regionName(reg)) : ''} (اضغط للادراج مكان المؤشر)</div>
-        <div class="lb-chips">${libSent.map((x, i) => `<button class="lb-chip" data-s="${i}" title="ورد في ${x.n} تقرير" ${readOnly ? 'disabled' : ''}>${esc(x.text)}</button>`).join('')}</div>` : '';
-      $('#lb-res').innerHTML = `<div class="tiny muted">${libRes.length} نتيجة من ${libAll.length} في المكتبة</div>` + (libRes.map((e, i) => `<div class="lb-item" data-i="${i}">
+      $('#lb-res').innerHTML = `<div class="tiny muted">${libRes.length} نتيجة من ${libAll.length} في المكتبة — للاسترشاد؛ الكتابة بالجمل افضل من نسخ تقرير كامل</div>` + (libRes.map((e, i) => `<div class="lb-item" data-i="${i}">
           <div class="lb-head"><b class="ltr-inline">${esc(e.Title || '(بدون عنوان)')}</b></div>
           <div class="lb-badges">${libBadges(e)}</div>
           <div class="lb-snip ltr-inline">${esc(RW_Library.plain(e.Html).replace(/\n/g, ' · ').slice(0, 170))}…</div>
           <div class="lb-actions">
-            <button class="btn tiny ghost" data-a="view">عرض</button>
+            <button class="btn tiny ghost" data-a="view">عرض الجمل</button>
             <button class="btn tiny soft" data-a="append" ${readOnly ? 'disabled' : ''}>اضافة للنهاية</button>
             <button class="btn tiny soft" data-a="replace" ${readOnly ? 'disabled' : ''}>استبدال النص</button>
             <button class="btn tiny ghost" data-a="fav" title="مفضلة">${e.Favorite ? '★' : '☆'}</button>
           </div>
           <div class="lb-full hidden" dir="ltr"></div></div>`).join('') || `<div class="empty-state small">${ICO.book}<p>لا توجد تقارير مطابقة</p></div>`);
     };
+    const drawLib = () => (libMode === 'sent' ? drawSent() : drawFull());
     let libT = null;
-    $('#lb-q').oninput = () => { clearTimeout(libT); libT = setTimeout(drawLib, 250); };
-    $('#lb-mod').onchange = $('#lb-reg').onchange = $('#lb-fav').onchange = () => drawLib();
-    $('#side-lib').addEventListener('mousedown', e => { if (e.target.closest('.lb-chip')) e.preventDefault(); });
+    $('#lb-q').oninput = () => { clearTimeout(libT); libT = setTimeout(drawLib, 200); };
+    let regTouched = !!$('#lb-reg').value;
+    $('#lb-mod').onchange = $('#lb-fav').onchange = () => drawLib();
+    $('#lb-reg').onchange = () => { regTouched = true; drawLib(); };
+    // region follows the report's title line ("MRI LUMBOSACRAL SPINE" → spine) until the user picks one
+    const autoRegion = () => {
+      if (regTouched || $('#lb-reg').value) return;
+      const first = (ed.innerText || '').split('\n').find(l => l.trim()) || '';
+      const isTitle = first.length > 4 && first.length < 100 && (/\b(mri|mra|mrv|ct|cta|scan|us|ultrasound|sonograph\w*|x-?ray|doppler|examination)\b/i.test(first) || first === first.toUpperCase());
+      const r = isTitle ? RW_Library.detectRegion(first) : 'other';
+      if (r !== 'other') { $('#lb-reg').value = r; if (!$('#side-lib').classList.contains('hidden')) drawLib(); }
+    };
+    $('#lb-mode').onclick = e => {
+      const b = e.target.closest('button[data-m]'); if (!b) return;
+      libMode = b.dataset.m; Store.set('rw.libMode', libMode);
+      $$('#lb-mode button').forEach(x => x.classList.toggle('active', x === b));
+      $('#lb-sent').classList.toggle('hidden', libMode !== 'sent'); $('#lb-res').classList.toggle('hidden', libMode !== 'full');
+      drawLib();
+    };
+    // keep the editor caret when clicking sentences
+    $('#side-lib').addEventListener('mousedown', e => { if (e.target.closest('.lb-sline, .lb-fs')) e.preventDefault(); });
+    $('#side-lib').addEventListener('change', e => { if (e.target.id === 'lb-ac') { Store.set('rw.ac', e.target.checked ? '1' : '0'); if (!e.target.checked) acHide(); } });
     $('#side-lib').addEventListener('click', async e => {
-      const chip = e.target.closest('.lb-chip');
-      if (chip) {
-        const t = libSent[+chip.dataset.s]; if (!t || readOnly) return;
-        restoreSel();
-        if (!savedRange) { const r = document.createRange(); r.selectNodeContents(ed); r.collapse(false); selectRange(r); }
-        document.execCommand('insertText', false, t.text + ' '); afterEdit(); saveSel();
-        return;
-      }
+      const secB = e.target.closest('#lb-secs button[data-sec]');
+      if (secB) { sentSec = secB.dataset.sec; Store.set('rw.sentSec', sentSec); drawSent(); return; }
+      const line = e.target.closest('.lb-sline');
+      if (line) { insertSentence(sentList[+line.dataset.s], e.shiftKey); return; }
+      const fs = e.target.closest('.lb-fs');   // one sentence taken from a whole report
+      if (fs) { insertSentence({ text: fs.dataset.t, key: RW_Library.sentKey(fs.dataset.t) }, e.shiftKey); return; }
       const b = e.target.closest('button[data-a]'); if (!b) return;
       const it = b.closest('.lb-item'); const entry = libRes[+it.dataset.i]; if (!entry) return;
       const a = b.dataset.a;
-      if (a === 'view') { const full = $('.lb-full', it); full.innerHTML = full.classList.contains('hidden') ? sanitize(entry.Html) : ''; full.classList.toggle('hidden'); return; }
-      if (a === 'fav') { entry.Favorite = !entry.Favorite; await DB.put('referenceReports', { ...entry }); drawLib(); return; }
+      if (a === 'view') {
+        const full = $('.lb-full', it);
+        full.innerHTML = full.classList.contains('hidden') ? `<div class="tiny muted" dir="rtl">اضغط اي جملة لادراجها فقط</div>` + RW_Library.sentencesOf(entry.Html).map(x =>
+          `<button class="lb-fs" data-t="${esc(x.text)}" ${readOnly ? 'disabled' : ''}><span class="lb-stag t-${x.section}">${SEC_NAMES[x.section][1]}</span> ${esc(x.text)}</button>`).join('') : '';
+        full.classList.toggle('hidden'); return;
+      }
+      if (a === 'fav') { entry.Favorite = !entry.Favorite; await DB.put('referenceReports', { ...entry }); drawFull(); return; }
       if (readOnly) return;
       if (a === 'replace' && hasText(ed.innerHTML)) {
         const ok = await showModal({ title: 'استبدال نص التقرير', message: `سيتم استبدال النص الحالي بـ «${entry.Title}». يمكن التراجع بـ Ctrl+Z.`, confirmText: 'استبدال' });
@@ -1863,6 +1951,59 @@
       entry.Uses = (entry.Uses || 0) + 1; DB.put('referenceReports', { ...entry }).catch(() => {});
       toast(a === 'append' ? 'تمت الاضافة — عدّل النص حسب الحالة' : 'تم الاستبدال — عدّل النص حسب الحالة');
     });
+
+    /* ---------- sentence completion while typing ("no disc" + Tab → "No disc bulge or herniation.") ---------- */
+    const acPop = $('#ac-pop');
+    let acItems = [], acIdx = 0, acMoved = false, acFrag = '', acTimer = null, acSeq = 0;
+    const acHide = () => { acPop.classList.add('hidden'); acItems = []; };
+    const acDraw = () => {
+      acPop.innerHTML = acItems.map((x, i) => `<div class="ac-item ${i === acIdx ? 'on' : ''}" data-i="${i}" role="option"><span class="lb-stag t-${x.section}">${SEC_NAMES[x.section][1]}</span><span>${esc(x.text)}</span><span class="lb-sn num">${x.n}</span></div>`).join('')
+        + '<div class="ac-hint" dir="rtl">Tab ادراج · ↑↓ اختيار · Esc اغلاق</div>';
+    };
+    const acUpdate = async () => {
+      const seq = ++acSeq;
+      if (readOnly || Store.get('rw.ac', '1') !== '1') return acHide();
+      const sel = getSelection(); if (!sel.rangeCount || !sel.isCollapsed) return acHide();
+      const r = sel.getRangeAt(0); if (!ed.contains(r.startContainer)) return acHide();
+      const block = blockOf(r.startContainer);
+      if (textAfter(block, r).trim()) return acHide();          // only at the end of a line
+      const frag = textBefore(block, r).split(/(?<=[.!?:])\s+/).pop().replace(/^\s+/, '');
+      if (frag.replace(/\s/g, '').length < 3 || /[.!?]\s*$/.test(frag) || !/[a-z]/i.test(frag)) return acHide();
+      autoRegion();
+      const bank = await bankFor(); if (seq !== acSeq) return;
+      acItems = RW_Library.completeSentence(bank, frag, { uses: sentUses(), limit: 6 }); acFrag = frag;
+      if (!acItems.length) return acHide();
+      acIdx = 0; acMoved = false; acDraw();
+      let rect = r.getBoundingClientRect();
+      if (!rect.width && !rect.height) rect = (block && block.nodeType === 1 ? block : ed).getBoundingClientRect();
+      acPop.classList.remove('hidden');
+      const w = Math.min(560, innerWidth - 16); acPop.style.width = w + 'px';
+      acPop.style.left = Math.max(8, Math.min(rect.left, innerWidth - w - 8)) + 'px';
+      const h = acPop.offsetHeight; acPop.style.top = (rect.bottom + 6 + h > innerHeight ? Math.max(8, rect.top - h - 6) : rect.bottom + 6) + 'px';
+    };
+    const acAccept = i => {
+      const x = acItems[i]; if (!x) return;
+      const sel = getSelection(); if (!sel.rangeCount) return acHide();
+      const r = sel.getRangeAt(0); const block = blockOf(r.startContainer); const root = block || ed;
+      const before = textBefore(block, r); const start = posAt(root, before.length - acFrag.length);
+      if (!start) return acHide();
+      const rr = document.createRange(); rr.setStart(start[0], start[1]); rr.setEnd(r.endContainer, r.endOffset); selectRange(rr);
+      document.execCommand('insertText', false, x.text + ' ');
+      bumpUse(x.key); acHide(); afterEdit(); saveSel();
+    };
+    ed.addEventListener('input', e => { if (e.isComposing) return; clearTimeout(acTimer); if (/^delete/.test(e.inputType || '')) return acHide(); acTimer = setTimeout(acUpdate, 90); });
+    ed.addEventListener('keydown', e => {
+      if (acPop.classList.contains('hidden')) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); acIdx = (acIdx + (e.key === 'ArrowDown' ? 1 : acItems.length - 1)) % acItems.length; acMoved = true; acDraw(); }
+      else if (e.key === 'Tab' || (e.key === 'Enter' && acMoved)) { e.preventDefault(); acAccept(acIdx); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); acHide(); }
+      else if (e.key === 'Enter' || e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') acHide();
+    });
+    ed.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== ed) acHide(); }, 120));
+    ed.addEventListener('mousedown', acHide);
+    acPop.addEventListener('mousedown', e => e.preventDefault());
+    acPop.addEventListener('click', e => { const it = e.target.closest('.ac-item'); if (it) acAccept(+it.dataset.i); });
+    $('#ws') && $('#ws').addEventListener('scroll', acHide, true);
     if (sideTab === 'lib') drawLib();
 
     /* ---------- layout: side tabs, resizer, mobile panels, focus mode ---------- */

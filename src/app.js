@@ -1308,10 +1308,6 @@
     const closed = period && period.Status === 'Closed';
     const readOnly = closed && st.allowReportsInClosedPeriod === false;
 
-    const sameDay = (await DB.all('patients')).filter(x => x.DT === p.DT).sort((a, b) => a.PID - b.PID);
-    const idx = sameDay.findIndex(x => x.PID === p.PID);
-    const prevP = idx > 0 ? sameDay[idx - 1] : null;
-    const nextP = idx >= 0 && idx < sameDay.length - 1 ? sameDay[idx + 1] : null;
     const tpls = S.settings.templates || [];
     const qKey = `Q-${p.PID}`;
     const qh = (await DB.get('reportQualityHistory', qKey)) || { id: qKey, PID: p.PID, Dismissed: [], History: [] };
@@ -1324,8 +1320,6 @@
       <div class="page-head">
         <h1>كتابة التقرير <span class="badge num" title="PID ${esc(p.PID)}">#${esc(p.MonthlyNumber ?? p.PID)}</span></h1>
         <div class="row">
-          ${prevP ? `<a class="btn small ghost" href="#write/${prevP.PID}" title="${esc(prevP.PName)}">→ السابق</a>` : ''}
-          ${nextP ? `<a class="btn small ghost" href="#write/${nextP.PID}" title="${esc(nextP.PName)}">التالي ←</a>` : ''}
           <button class="btn small ghost ws-toggle" id="tg-info" title="اظهار / اخفاء لوحة بيانات المريض">👤 بيانات المريض</button>
           <button class="btn small ghost ws-toggle" id="tg-side" title="اظهار / اخفاء المساعد والمعاينة">💡 المساعد</button>
           <button class="btn small soft" id="tg-wide" title="توسيع مساحة الكتابة (اخفاء اللوحتين)">⇔ توسيع مساحة الكتابة</button>
@@ -1375,6 +1369,7 @@
             <div class="toolbar" id="tb">
               <select id="ffont" title="نوع الخط">${FONTS.map(f => `<option ${f === st.editorFont ? 'selected' : ''} style="font-family:'${f}'">${f}</option>`).join('')}</select>
               <select id="fsize" title="حجم الخط"><option value="">الحجم</option>${SIZES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
+              <span class="fs-step"><button type="button" id="fs-dn" title="تصغير الخط: للنص المحدد، او لنص المحرر على الشاشة اذا لم يحدد شيء">A−</button><span id="fs-val" class="num" title="حجم خط المحرر على الشاشة"></span><button type="button" id="fs-up" title="تكبير الخط: للنص المحدد، او لنص المحرر على الشاشة اذا لم يحدد شيء">A+</button></span>
               <span class="tb-sep"></span>
               <button data-c="bold" title="عريض (Ctrl+B)"><b>B</b></button>
               <button data-c="italic" title="مائل (Ctrl+I)"><i>I</i></button>
@@ -1449,7 +1444,7 @@
               <button class="btn green" id="saveprint">${ICO.print} ${readOnly ? 'طباعة التقرير' : 'حفظ وطباعة التقرير'}</button>
               <button class="btn ghost" id="check-now">فحص التقرير</button>
               <span class="spacer"></span>
-              <select id="rtpl" title="قالب طباعة التقرير">${tplOptions('report', activeTpl('report').id)}</select>
+              <select id="rtpl" title="${isAdmin() ? 'قالب طباعة التقرير' : 'قالب الطباعة يحدده المدير'}" ${isAdmin() ? '' : 'disabled'}>${tplOptions('report', activeTpl('report').id)}</select>
               <button class="btn ghost" id="sign-btn" ${readOnly ? 'disabled' : ''} title="توقيع الطبيب مباشرة على هذا التقرير">✍ توقيع مباشر</button>
               <button class="btn ghost" id="pdf-btn" title="حفظ التقرير PDF في مجلد على الحاسوب">📄 حفظ PDF</button>
               <button class="btn ghost" id="send-btn" title="ارسال التقرير PDF الى رقم المريض">📤 ارسال للمريض</button>
@@ -1733,6 +1728,22 @@
     $('#hlcolor').oninput = e => { $('#hl-last').style.background = e.target.value; };
     $('#hlcolor').onchange = e => { Store.set('rw.hlColor', e.target.value); $('#hl-last').style.background = e.target.value; applyHl(e.target.value); };
     $('#hl-last').onclick = () => applyHl(Store.get('rw.hlColor', '#ffcc80'));
+    /* A+ / A−: selected text → its size changes (printed); nothing selected → editor text size on screen (this device) */
+    const edFs = () => parseFloat(ed.style.fontSize) || 16;
+    const setEdFs = v => { v = Math.max(10, Math.min(40, v)); ed.style.fontSize = v + 'px'; $('#fs-val').textContent = v; Store.set('rw.edFontSize', String(v)); };
+    { const saved = +Store.get('rw.edFontSize', '0'); if (saved) ed.style.fontSize = saved + 'px'; $('#fs-val').textContent = edFs(); }
+    const stepFont = d => {
+      restoreSel(); const sl = getSelection();
+      if (readOnly || !sl.rangeCount || sl.isCollapsed || !ed.contains(sl.anchorNode)) { setEdFs(edFs() + d); return; }
+      const el = sl.anchorNode.nodeType === 1 ? sl.anchorNode : sl.anchorNode.parentElement;
+      const cur = parseFloat(getComputedStyle(el).fontSize) || edFs();
+      const nv = Math.max(8, Math.min(48, Math.round(cur + d)));
+      document.execCommand('styleWithCSS', false, false); document.execCommand('fontSize', false, '7');
+      ed.querySelectorAll('font[size="7"]').forEach(f => { const sp = document.createElement('span'); sp.style.fontSize = nv + 'px'; while (f.firstChild) sp.appendChild(f.firstChild); f.replaceWith(sp); sp.querySelectorAll('span').forEach(x => { x.style.fontSize = ''; if (!x.getAttribute('style')) x.removeAttribute('style'); }); });
+      afterEdit();
+    };
+    $('#fs-up').onclick = () => stepFont(2); $('#fs-dn').onclick = () => stepFont(-2);
+    ['fs-up', 'fs-dn'].forEach(id => $('#' + id).addEventListener('mousedown', e => e.preventDefault()));
     $('#fsize').onchange = e => { if (e.target.value) { restoreSel(); document.execCommand('fontSize', false, e.target.value); afterEdit(); } e.target.value = ''; };
     $('#ffont').onchange = e => { restoreSel(); const sel = getSelection(); if (sel.rangeCount && !sel.isCollapsed) { document.execCommand('fontName', false, e.target.value); afterEdit(); } else { ed.style.fontFamily = `'${e.target.value}'`; } };
 
@@ -2662,11 +2673,15 @@
   }
   function breakdownTable(title, m, { admin = true } = {}) {
     const entries = Object.entries(m || {}).sort((a, b) => b[1].s - a[1].s || b[1].n - a[1].n);
-    const tot = entries.reduce((x, [, v]) => x + v.s, 0); const maxS = Math.max(1, ...entries.map(([, v]) => v.s));
-    return `<div class="card bd-card"><h2>${title}</h2>${entries.length ? `<table class="list"><thead><tr><th>البند</th><th>العدد</th>${admin ? '<th>المبلغ</th><th>%</th>' : ''}</tr></thead><tbody>
-      ${entries.map(([k, v]) => `<tr><td><div class="mini-bar-wrap"><span>${esc(k)}</span><div class="mini-bar"><span style="width:${Math.round((v.s / maxS) * 100)}%"></span></div></div></td>
-        <td class="num"><b>${v.n}</b></td>${admin ? `<td class="num">${money(v.s)}</td><td class="num muted">${tot ? Math.round((v.s / tot) * 1000) / 10 : 0}%</td>` : ''}</tr>`).join('')}
-      </tbody></table>` : '<p class="muted">لا توجد بيانات</p>'}</div>`;
+    const tot = entries.reduce((x, [, v]) => x + v.s, 0); const maxS = Math.max(1, ...entries.map(([, v]) => admin ? v.s : v.n));
+    return `<div class="card bd-card"><h2>${title}</h2>${entries.length ? `<div class="bd-list">
+      <div class="bd-head"><span>البند</span><span>العدد</span>${admin ? '<span>المبلغ</span><span>%</span>' : ''}</div>
+      ${entries.map(([k, v]) => `<div class="bd-row${admin ? '' : ' no-money'}">
+        <span class="bd-k" title="${esc(k)}">${esc(k)}</span><b class="bd-n num">${v.n}</b>
+        ${admin ? `<span class="bd-s num">${money(v.s)}</span><span class="bd-p num">${tot ? Math.round((v.s / tot) * 1000) / 10 : 0}%</span>` : ''}
+        <div class="mini-bar bd-bar"><span style="width:${Math.round(((admin ? v.s : v.n) / maxS) * 100)}%"></span></div>
+      </div>`).join('')}
+      </div>` : '<p class="muted">لا توجد بيانات</p>'}</div>`;
   }
   function breakdowns(sum, opts) {
     return `<div class="bd-grid">

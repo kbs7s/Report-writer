@@ -206,6 +206,8 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   const accTxt = await p.textContent('#view');
   check('monthly billed total = 260 (75+125+60)', accTxt.includes('260'), null);
   check('revenue labelled as billed, not collected', accTxt.includes('مبالغ مفوترة') || accTxt.includes('المفوتر'));
+  check('accounting breakdowns fit inside their cards (nothing spills out)', await p.$$eval('.bd-card', cs => cs.length >= 4 && cs.every(c => { const r = c.getBoundingClientRect(); return [...c.querySelectorAll('.bd-row > *')].every(x => { const q = x.getBoundingClientRect(); return q.left >= r.left - 1 && q.right <= r.right + 1; }); })));
+  await p.screenshot({ path: path.join(OUT, 'D-accounting.png'), fullPage: true });
   await p.goto(URL + '#closing/close-2026-12'); await p.waitForSelector('#cw-go');
   check('closing confirmation shows summary + checks', (await p.textContent('#view')).includes('فحوصات ما قبل الاغلاق'));
   await p.screenshot({ path: path.join(OUT, 'D-close-wizard.png'), fullPage: true });
@@ -517,6 +519,13 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   const pvHtml = await p.innerHTML('#pv');
   check('preview uses the default (new) template with photos + signature', pvHtml.includes('تقرير اختبار القالب') && (pvHtml.match(/<figure>/g) || []).length === 2 && pvHtml.includes('Axial T2') && pvHtml.includes(signed.SignatureImg.slice(0, 60)), { title: pvHtml.includes('تقرير اختبار القالب'), figs: (pvHtml.match(/<figure>/g) || []).length, cap: pvHtml.includes('Axial T2'), sig: pvHtml.includes(signed.SignatureImg.slice(0, 60)) });
   await p.screenshot({ path: path.join(OUT, 'T-editor-photos-sign.png') });
+  check('report signature: after text and photos, at the bottom of the page on the right', await p.evaluate(() => { const sh = document.querySelector('#pv .sheet'), sg = document.querySelector('#pv .sign'), ph = document.querySelector('#pv .photos'); if (!sh || !sg) return false; const a = sh.getBoundingClientRect(), b = sg.getBoundingClientRect(); return getComputedStyle(sg).textAlign === 'right' && (!ph || ph.getBoundingClientRect().bottom <= b.top + 1) && (a.bottom - b.bottom) < a.height * 0.2; }));
+  check('no previous / next patient buttons in the editor', !(await p.$$eval('.page-head a', as => as.some(a => /السابق|التالي/.test(a.textContent)))));
+  { const fs0 = await p.$eval('#ed', e => parseFloat(e.style.fontSize)); await p.evaluate(() => getSelection().removeAllRanges()); await p.click('#fs-up'); await p.click('#fs-up');
+    const fs1 = await p.$eval('#ed', e => parseFloat(e.style.fontSize)); await p.click('#fs-dn'); const fs2 = await p.$eval('#ed', e => parseFloat(e.style.fontSize));
+    check('A+ / A− buttons enlarge and shrink the editor text', fs1 === fs0 + 4 && fs2 === fs0 + 2 && (await p.textContent('#fs-val')) === String(fs2), [fs0, fs1, fs2]);
+    await p.click('#fs-dn'); }
+  check('manager can choose the print template in the editor', !(await p.$eval('#rtpl', e => e.disabled)));
   await p.click('#saveprint'); await p.waitForTimeout(300);
   if (await p.isVisible('#modal-root.open')) await p.click('[data-m="ok"]');
   await p.waitForTimeout(800);
@@ -632,6 +641,7 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   await p.keyboard.press('Control+s'); await p.waitForTimeout(700);
   check('member can write and save the report', (await p.evaluate(async pid => (await DB.get('patients', pid)).State, mp.PID)) === 'Completed');
   check('member editor hides "edit patient data" link', !(await p.isVisible('a[href^="#edit/"]')));
+  check('member cannot change the report print template (set by the manager)', await p.$eval('#rtpl', e => e.disabled));
   await p.goto(URL + '#search'); await p.waitForSelector('#q');
   await p.check('#in-rtxt'); await p.fill('#q', 'trichilemmal'); await p.waitForTimeout(400);
   check('member can search old reports by report text', (await p.$$('#res tbody tr')).length >= 1 && await p.isVisible('#res a[href^="#write/"]') && !(await p.isVisible('#res a[href^="#edit/"]')));

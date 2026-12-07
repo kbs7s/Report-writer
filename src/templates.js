@@ -183,7 +183,8 @@
     const signName = sg.mode === 'text' || sg.mode === 'template' ? (sg.name || s.name) : (s.name || sg.name);
     const signTitle = sg.mode === 'text' || sg.mode === 'template' ? (sg.title || s.title) : (s.title || sg.title);
     const signImg = safeImg(sg.mode === 'template' ? sg.image : sg.mode === 'text' ? '' : (s.image || ''));
-    const signature = sg.show ? `<div class="sign" style="text-align:${sg.align}">
+    const isRep = tpl.type === 'report';
+    const signature = sg.show ? `<div class="sign" style="text-align:${isRep ? 'right' : sg.align}">
         ${sg.label ? `<div class="sl">${esc(sg.label)}</div>` : ''}
         ${signImg ? `<img class="sig-img" src="${signImg}" alt="">` : ''}
         ${(signName || '').split('\n').map(x => `<div class="sn">${esc(x)}</div>`).join('')}
@@ -195,6 +196,8 @@
         ${tpl.images.title ? `<div class="ph-title">${esc(tpl.images.title)}</div>` : ''}
         <div class="ph-grid" style="grid-template-columns:repeat(${Math.max(1, +tpl.images.perRow || 2)},1fr)">${atts.filter(a => safeImg(a.dataUrl)).map(a => `<figure><img src="${safeImg(a.dataUrl)}" alt="" style="max-height:${+tpl.images.maxHeightMm || 75}mm">${tpl.images.captions && a.caption ? `<figcaption dir="auto">${esc(a.caption)}</figcaption>` : ''}</figure>`).join('')}</div></div>` : '';
     const footH = tpl.footer.mode === 'none' ? 0 : (+tpl.footer.heightMm || 14);
+    // reports: the doctor's name + signature sit at the bottom of the page (right side), after the text and photos
+    const pm = tpl.page.margin, fillH = isRep && tpl.page.size !== '80mm' ? Math.max(0, paperMm(tpl).h - pm.top - pm.bottom - (footH ? footH + 2 : 0) - 5) : 0;
     const css = `
       #${id}{color:${th.text};font-family:'${th.font}',Tahoma,Arial,sans-serif;font-size:${th.size}px;direction:rtl;background:#fff;position:relative}
       #${id} .hdr{width:100%;display:block}
@@ -216,6 +219,7 @@
       #${id} .sign{margin-top:22px;padding:0 24px;break-inside:avoid;direction:ltr;font-family:'${tpl.body.font}',serif}
       #${id} .sign .sl{font-weight:700;margin-bottom:2px} #${id} .sign .sn{font-weight:700} #${id} .sign .st{font-size:.95em}
       #${id} .sign .sd{font-size:.8em;color:#555;margin-top:2px} #${id} .sig-img{max-height:22mm;max-width:60mm;display:inline-block;margin-bottom:2px}
+      #${id} .fill{display:flex;flex-direction:column;${fillH ? `min-height:${fillH}mm` : ''}} #${id} .fill>.main{flex:0 0 auto} #${id} .fill>.sign{margin-top:auto;padding-top:22px}
       #${id} .photos{margin-top:12px;break-inside:auto} #${id} .ph-title{font-weight:700;margin-bottom:4px;color:${th.accent}}
       #${id} .ph-grid{display:grid;gap:6px} #${id} figure{margin:0;text-align:center;break-inside:avoid;border:1px solid ${th.border};padding:3px;background:#fafafa}
       #${id} figure img{max-width:100%;object-fit:contain;display:block;margin:0 auto} #${id} figcaption{font-size:.85em;color:#333;margin-top:2px}
@@ -229,10 +233,11 @@
     const html = `<div class="rwt rwt-${tpl.type}" id="${id}"><style>${css}</style>
       ${tpl.watermark.text ? `<div class="wm">${esc(tpl.watermark.text)}</div>` : ''}
       <div class="content">
+        ${isRep ? `<div class="fill"><div class="main">` : ''}
         ${header}
         ${tpl.title.show && tpl.title.text ? `<div class="doc-title">${esc(fill(tpl.title.text, vars))}</div>` : ''}
         ${info}
-        ${tpl.type === 'report' ? `<div class="rtxt">${ctx.sanitize(p.RTXT || '')}</div>${signature}${photos}` : `${tpl.thanks.show ? `<div class="thanks">${esc(fill(tpl.thanks.text, vars))}</div>` : ''}${signature}`}
+        ${isRep ? `<div class="rtxt">${ctx.sanitize(p.RTXT || '')}</div>${photos}</div>${signature}</div>` : `${tpl.thanks.show ? `<div class="thanks">${esc(fill(tpl.thanks.text, vars))}</div>` : ''}${signature}`}
       </div>
       ${ctx.forPdf ? '' : footer ? `<div class="ftr">${footer}</div>` : ''}
     </div>`;

@@ -445,7 +445,8 @@
     if (!window.firebase) await loadJs(base + 'firebase-app-compat.js');
     if (!firebase.auth) await loadJs(base + 'firebase-auth-compat.js');
     if (!firebase.firestore) await loadJs(base + 'firebase-firestore-compat.js');
-    const app = firebase.apps.find(a => a.name === 'rw-service') || firebase.initializeApp(cfg, 'rw-service');
+    const conf = Object.fromEntries(Object.entries(cfg).filter(([, v]) => v !== '' && v != null));   // init.json has databaseURL: ""
+    const app = firebase.apps.find(a => a.name === 'rw-service') || firebase.initializeApp(conf, 'rw-service');
     const auth = app.auth();
     try { await auth.setPersistence(firebase.auth.Auth.Persistence.NONE); } catch (e) { /* ignore */ }
     const cred = await auth.signInWithEmailAndPassword(email, password);

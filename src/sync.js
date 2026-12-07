@@ -221,7 +221,8 @@
       if (!window.firebase) await loadScript(base + 'firebase-app-compat.js');
       if (!firebase.auth) await loadScript(base + 'firebase-auth-compat.js');
       if (!firebase.firestore) await loadScript(base + 'firebase-firestore-compat.js');
-      const app = firebase.apps.length ? firebase.app() : firebase.initializeApp(cfg.config);
+      const conf = Object.fromEntries(Object.entries(cfg.config || {}).filter(([, v]) => v !== '' && v != null));   // e.g. databaseURL: "" from init.json
+      const app = firebase.apps.length ? firebase.app() : firebase.initializeApp(conf);
       R.auth = firebase.auth(app);
       await new Promise(res => { const un = R.auth.onAuthStateChanged(() => { un(); res(); }); });
       if (cred && cred.email) await R.auth.signInWithEmailAndPassword(cred.email.trim(), cred.password);

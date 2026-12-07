@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ar" dir="rtl" data-theme="light" data-build="build 288405e106">
+<html lang="ar" dir="rtl" data-theme="light" data-build="build 9ef48b877b">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -2047,7 +2047,8 @@ const Store = {
       if (!window.firebase) await loadScript(base + 'firebase-app-compat.js');
       if (!firebase.auth) await loadScript(base + 'firebase-auth-compat.js');
       if (!firebase.firestore) await loadScript(base + 'firebase-firestore-compat.js');
-      const app = firebase.apps.length ? firebase.app() : firebase.initializeApp(cfg.config);
+      const conf = Object.fromEntries(Object.entries(cfg.config || {}).filter(([, v]) => v !== '' && v != null));   // e.g. databaseURL: "" from init.json
+      const app = firebase.apps.length ? firebase.app() : firebase.initializeApp(conf);
       R.auth = firebase.auth(app);
       await new Promise(res => { const un = R.auth.onAuthStateChanged(() => { un(); res(); }); });
       if (cred && cred.email) await R.auth.signInWithEmailAndPassword(cred.email.trim(), cred.password);
@@ -4504,7 +4505,8 @@ window.RW_LEXICON = (function () {
     if (!window.firebase) await loadJs(base + 'firebase-app-compat.js');
     if (!firebase.auth) await loadJs(base + 'firebase-auth-compat.js');
     if (!firebase.firestore) await loadJs(base + 'firebase-firestore-compat.js');
-    const app = firebase.apps.find(a => a.name === 'rw-service') || firebase.initializeApp(cfg, 'rw-service');
+    const conf = Object.fromEntries(Object.entries(cfg).filter(([, v]) => v !== '' && v != null));   // init.json has databaseURL: ""
+    const app = firebase.apps.find(a => a.name === 'rw-service') || firebase.initializeApp(conf, 'rw-service');
     const auth = app.auth();
     try { await auth.setPersistence(firebase.auth.Auth.Persistence.NONE); } catch (e) { /* ignore */ }
     const cred = await auth.signInWithEmailAndPassword(email, password);

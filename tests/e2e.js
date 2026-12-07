@@ -50,6 +50,7 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   await page.addInitScript(() => { window.print = () => { window.__printed = (window.__printed || 0) + 1; }; });
   await ctx.addInitScript(() => {   // fake Firebase check for service accounts (all pages)
     window.__rwServiceAuth = async (email, pw) => {
+      if (localStorage.getItem('test.netdown')) throw new Error('Firebase: A network AuthError (such as timeout, interrupted connection or unreachable host) has occurred. (auth/network-request-failed).');
       const db = { 'support@clinic.test': { name: 'الدعم الفني', email: 'support@clinic.test', role: 'service', active: true, status: 'active' },
         'off@clinic.test': { name: 'موقوف', email: 'off@clinic.test', role: 'service', active: false, status: 'active' } };
       if (!db[email] || pw !== 'svc-pass-2026') throw new Error('Firebase: auth/invalid-credential');
@@ -523,12 +524,13 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   check('printed report = template + photos + signature', printed.includes('تقرير اختبار القالب') && (printed.match(/<figure>/g) || []).length === 2 && printed.includes('sig-img'));
   await p.emulateMedia({ media: 'print' }); await p.pdf({ path: path.join(OUT, 'T-printed.pdf'), preferCSSPageSize: true, printBackground: true }); await p.emulateMedia({ media: 'screen' });
   // PDF generation (offline, in browser) + download fallback
+  await p.evaluate(() => { const c = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (this.download) window.__dlName = this.download; return c.call(this); }; });
   const dlP = p.waitForEvent('download', { timeout: 30000 });
   await p.click('#pdf-btn');
   if (await p.waitForSelector('#modal-root.open', { timeout: 1500 }).catch(() => null)) await p.click('[data-m="extra"]');
   const pdfDl = await dlP; const pdfPath = path.join(OUT, 'T-report.pdf'); await pdfDl.saveAs(pdfPath);
   const head = fs.readFileSync(pdfPath).slice(0, 8).toString();
-  check(`report PDF generated in the browser (${Math.round(fs.statSync(pdfPath).size / 1024)} KB, name ${pdfDl.suggestedFilename()})`, head.startsWith('%PDF-1.4') && fs.statSync(pdfPath).size > 10000 && /\.pdf$/.test(pdfDl.suggestedFilename()));
+  check(`report PDF generated in the browser (${Math.round(fs.statSync(pdfPath).size / 1024)} KB, name ${await p.evaluate(() => window.__dlName)})`, head.startsWith('%PDF-1.4') && fs.statSync(pdfPath).size > 10000 && /\.pdf$/.test(await p.evaluate(() => window.__dlName)));   // headless Chromium renames non-ASCII blob downloads to 'download', so check the name the app sets
   let pdfOk = false;
   try { execSync(`pdftoppm -r 40 -png -f 1 -l 1 "${pdfPath}" "${path.join(OUT, 'T-report-page')}"`); pdfOk = fs.readdirSync(OUT).some(f => f.startsWith('T-report-page')); } catch (e) { pdfOk = null; }
   check('PDF opens in a standard PDF reader (poppler)', pdfOk !== false, pdfOk);
@@ -580,6 +582,21 @@ const check = (n, c, info) => { if (c) { pass++; console.log('  ✓', n); } else
   check('opened errors are marked as seen (badge cleared)', await p.$eval('#maint-badge', b => b.classList.contains('hidden')));
   await p.reload(); await p.waitForSelector('#f input[name=u]');
   check('a Firebase service session is not restored after reload (log in again)', true);
+  // internet outage: Firebase answers auth/network-request-failed
+  await p.evaluate(() => localStorage.setItem('test.netdown', '1'));
+  await svcLogin('new@clinic.test', 'svc-pass-2026');
+  const tNet = await p.textContent('#toast');
+  check('no internet + never logged in on this device: clear Arabic message, no raw Firebase error', /لا يوجد اتصال بالانترنت/.test(tNet) && !/auth\/network|AuthError/.test(tNet) && !!(await p.$('#f input[name=u]')), tNet);
+  await svcLogin('support@clinic.test', 'not-the-pass');
+  check('no internet: wrong password still rejected (offline check)', /غير صحيحة/.test(await p.textContent('#toast')) && !!(await p.$('#f input[name=u]')));
+  check('offline cache stores a PBKDF2 hash, never the password', await p.evaluate(() => { const v = localStorage.getItem('rw.svcOffline') || ''; return v.includes('pbkdf2$') && !v.includes('svc-pass-2026'); }));
+  await svcLogin('support@clinic.test', 'svc-pass-2026'); await p.waitForSelector('#m-clear');
+  check('no internet: service account logs in from the device cache (after one online login)', /#maintenance/.test(p.url()) && (await p.textContent('#who')) === 'الدعم الفني');
+  await p.click('[data-action="logout"]'); await p.waitForSelector('#f input[name=u]');
+  await p.evaluate(() => { const c = JSON.parse(localStorage.getItem('rw.svcOffline')); c['support@clinic.test'].at = '2020-01-01T00:00:00Z'; localStorage.setItem('rw.svcOffline', JSON.stringify(c)); });
+  await svcLogin('support@clinic.test', 'svc-pass-2026');
+  check('no internet: offline login expires after 30 days', /30 يوماً/.test(await p.textContent('#toast')) && !!(await p.$('#f input[name=u]')));
+  await p.evaluate(() => localStorage.removeItem('test.netdown'));
   await login('admin', 'Shifaa-2026');
   await p.goto(URL + '#admin/users'); await p.waitForSelector('#add');
   check('after a service account logged in, the manager no longer sees Firebase', !(await p.textContent('.tabs')).includes('Firebase'));

@@ -455,15 +455,38 @@
       return d.exists ? { uid: cred.user.uid, ...d.data() } : { uid: cred.user.uid };
     } finally { auth.signOut().catch(() => {}); }
   }
+  /* Offline login for service accounts: after a successful online login, this device keeps a PBKDF2 hash of the
+   * password (never the password, never synced) for 30 days, so the account can work during an outage.
+   * Deactivation in Firebase takes effect at the next online login on that device. */
+  const SVC_OFF_KEY = 'rw.svcOffline', SVC_OFF_DAYS = 30;
+  const NET_ERR = /network-request-failed|network|timeout|unavailable|failed to fetch|تعذر تحميل|يحتاج اتصال/i;
+  const svcCache = () => { try { return JSON.parse(Store.get(SVC_OFF_KEY, '{}')) || {}; } catch (e) { return {}; } };
+  const withTimeoutMs = (pr, ms) => Promise.race([pr, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+  async function serviceLoginOffline(email, password) {
+    const c = svcCache()[email.toLowerCase()];
+    if (!c || !String(c.hash || '').startsWith('pbkdf2$')) throw new Error('لا يوجد اتصال بالانترنت. حساب الخدمة يحتاج دخولاً واحداً على الاقل بالانترنت على هذا الجهاز ليعمل بعدها بدون انترنت. باقي الحسابات تعمل بدون انترنت.');
+    if (Date.now() - Date.parse(c.at) > SVC_OFF_DAYS * 864e5) throw new Error(`لا يوجد اتصال بالانترنت، ومضى اكثر من ${SVC_OFF_DAYS} يوماً على آخر دخول بالانترنت لهذا الحساب على هذا الجهاز.`);
+    if (!(await verifyPw({ UserName: email, PassHash: c.hash }, password))) throw new Error('اسم المستخدم او كلمة السر غير صحيحة');
+    return { UserName: c.name, Role: 'Service', Email: c.email || email, Remote: true, Offline: true };
+  }
   async function serviceLogin(email, password) {
     const fn = window.__rwServiceAuth || defaultServiceAuth;   // replaceable in tests
+    if (!navigator.onLine) return serviceLoginOffline(email, password);
     let d;
-    try { d = await fn(email, password); } catch (e) {
+    try { d = await withTimeoutMs(fn(email, password), 12000); } catch (e) {
       const m = errMsg(e);
-      throw new Error(/wrong-password|invalid-credential|user-not-found|invalid-login|invalid-email/i.test(m) ? 'اسم المستخدم او كلمة السر غير صحيحة' : /permission/i.test(m) ? 'الحساب غير مفعّل كحساب خدمة' : m);
+      if (NET_ERR.test(m) || /auth\/network/i.test(String(e && e.code))) return serviceLoginOffline(email, password);   // "online" but no internet
+      throw new Error(/wrong-password|invalid-credential|user-not-found|invalid-login|invalid-email/i.test(m) ? 'اسم المستخدم او كلمة السر غير صحيحة'
+        : /too-many-requests/i.test(m) ? 'محاولات كثيرة — انتظر قليلاً ثم اعد المحاولة'
+          : /permission|user-disabled/i.test(m) ? 'الحساب غير مفعّل كحساب خدمة' : m);
     }
-    if (!d || d.role !== 'service' || d.active !== true || d.status !== 'active') throw new Error('الحساب غير مفعّل كحساب خدمة');
+    const cache = svcCache();
+    if (!d || d.role !== 'service' || d.active !== true || d.status !== 'active') {
+      delete cache[email.toLowerCase()]; Store.set(SVC_OFF_KEY, JSON.stringify(cache));   // deactivated: no offline login either
+      throw new Error('الحساب غير مفعّل كحساب خدمة');
+    }
     const name = String(d.name || email).trim();
+    try { cache[email.toLowerCase()] = { name, email: String(d.email || email), hash: await hashPw(email, password), at: new Date().toISOString() }; Store.set(SVC_OFF_KEY, JSON.stringify(cache)); } catch (e) { /* offline login just won't be available */ }
     // remember the name (synced) so the account stays hidden from managers/members and they lose server settings
     const rec = await DB.get('settings', 'serviceAccounts'); const list = (rec && rec.value) || [];
     if (!list.includes(name)) await DB.put('settings', { key: 'serviceAccounts', value: [...list, name] });
@@ -793,6 +816,7 @@
           await audit(S.user.UserName, 'Successful Login');
           reloadDictionary().catch(() => {});
           const n = ErrLog.unseen(); if (n) setTimeout(() => toast(`تنبيه صيانة: ${n} خطأ جديد — صفحة الصيانة`, 'err'), 600);
+          if (S.user.Offline) setTimeout(() => toast('دخول بدون انترنت (آخر دخول متصل على هذا الجهاز). المزامنة ستتم عند عودة الاتصال.', 'info'), 300);
           location.hash = 'maintenance'; render();
         } catch (er) {
           btn.disabled = false;
@@ -4052,6 +4076,7 @@ service cloud.firestore {
     if (/operation-not-allowed/i.test(m)) return 'فعّل Email/Password في Authentication ← Sign-in method';
     if (/permission|insufficient/i.test(m)) return 'قواعد Firestore ترفض هذا الحساب — انشر القواعد الصحيحة';
     if (/api-key|invalid-api/i.test(m)) return 'firebaseConfig غير صحيح';
+    if (/network-request-failed|network|timeout|unavailable|failed to fetch|تعذر تحميل/i.test(m)) return 'لا يوجد اتصال بالانترنت — اعد المحاولة عند عودة الاتصال. البرنامج يعمل بدون انترنت.';
     return m;
   };
 

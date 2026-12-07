@@ -245,3 +245,9 @@ What still depends on the clinic:
 - **Firebase testing:** the sync engine is tested in Node with two simulated devices (`tests/sync.test.js`) and in the browser against an in-page fake Firestore. It has not yet been run against a live Firebase project. The first connection on each device needs internet to load the Firebase library and sign in.
 
 Word list: SCOWL (Spell Checker Oriented Word Lists), Copyright 2000-2011 Kevin Atkinson — permission to use, copy, modify, distribute and sell is granted provided the copyright and permission notice appear in supporting documentation.
+
+### حساب الخدمة بدون انترنت
+- بعد اول دخول ناجح بالانترنت على الجهاز، يحفظ الجهاز نسخة مشفّرة (PBKDF2) من كلمة السر، لا كلمة السر نفسها، لمدة 30 يوماً، فيعمل حساب الخدمة بعدها بدون انترنت.
+- اذا لم يسبق للحساب دخول بالانترنت على الجهاز تظهر رسالة عربية واضحة بدل خطأ Firebase.
+- ايقاف الحساب من Firebase (active=false) يسري على الجهاز عند اول دخول له بالانترنت، او بعد انتهاء الـ 30 يوماً.
+- انقطاع الانترنت أثناء المزامنة يظهر كحالة «غير متصل» وليس كخطأ.

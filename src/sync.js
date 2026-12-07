@@ -48,7 +48,9 @@
         X.connected = true; X.state.user = X.remote.user(); X.state.needsLogin = false; X.state.error = null; emit();
         await X.syncNow();
       } catch (e) {
-        X.connected = false; X.state.error = errText(e); X.state.needsLogin = e && e.code === 'needs-login'; emit();
+        X.connected = false; X.state.needsLogin = e && e.code === 'needs-login';
+        X.state.error = offlineErr(e) && !X.state.needsLogin ? null : errText(e);   // no internet is a state, not an error
+        emit();
       }
       return X.state;
     };
@@ -69,8 +71,7 @@
         await pull(m);
         X.state.lastSync = nowIso(); X.state.error = null;
       } catch (e) {
-        X.state.error = errText(e);
-        if (offlineErr(e)) X.connected = false;
+        if (offlineErr(e)) { X.connected = false; X.state.error = null; } else X.state.error = errText(e);
       } finally {
         X.running = false; X.state.syncing = false; await X.refreshPending(); emit();
       }
